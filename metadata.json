@@ -1,0 +1,8 @@
+{
+  "name": "ANJALI.EXE — Creative Designer & Digital Dreamer",
+  "description": "Retro 8-bit pastel portfolio of Anjali, showcasing creative design projects as interactive game levels, skills as power-ups, and playful digital craft.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

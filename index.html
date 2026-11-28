@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en" class="scroll-smooth">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ANJALI.EXE — Creative Designer &amp; Digital Dreamer</title>
+    <meta
+      name="description"
+      content="Explore Anjali's retro 8-bit pastel portfolio: interactive game-level projects, collectible creative power-ups, UI/UX design craft, and playful web experiences."
+    />
+    <meta
+      name="keywords"
+      content="Anjali, creative designer, UI/UX portfolio, retro pixel art portfolio, web design, digital dreamer"
+    />
+    <meta name="author" content="Anjali" />
+
+    <!-- OpenGraph Social Metadata -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="ANJALI.EXE" />
+    <meta property="og:title" content="ANJALI.EXE — Creative Designer &amp; Digital Dreamer" />
+    <meta
+      property="og:description"
+      content="Explore Anjali's retro 8-bit pastel portfolio: interactive game-level projects, collectible creative power-ups, and playful digital craft."
+    />
+
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="ANJALI.EXE — Creative Designer &amp; Digital Dreamer" />
+    <meta
+      name="twitter:description"
+      content="Explore Anjali's retro 8-bit pastel portfolio: interactive game-level projects, collectible creative power-ups, and playful digital craft."
+    />
+
+    <!-- Google Fonts: Bricolage Grotesque (Display), DM Sans (Body), Silkscreen (Retro Pixel Mono) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,700;1,9..40,400&family=Silkscreen:wght@400;700&display=swap"
+      rel="stylesheet"
+    />
+
+    <!-- Schema.org Structured Data -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "Person",
+        "name": "Anjali",
+        "alternateName": "ANJALI.EXE",
+        "jobTitle": "Creative Designer & Digital Dreamer",
+        "description": "Creative designer crafting playful, accessible, and pixel-inspired digital products and user experiences.",
+        "knowsAbout": [
+          "UI/UX Design",
+          "Creative Direction",
+          "HTML & CSS",
+          "JavaScript",
+          "Interactive Prototyping"
+        ]
+      }
+    </script>
+
+    <!-- Prevent theme flash on load -->
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('anjali-theme');
+          if (saved === 'dark') {
+            document.documentElement.classList.add('dark');
+          } else {
+            document.documentElement.classList.remove('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#FDFBF7] text-[#1D1B2A] dark:bg-[#13111C] dark:text-[#F4F1FA] antialiased selection:bg-[#FFD6E8] selection:text-[#1D1B2A]">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
