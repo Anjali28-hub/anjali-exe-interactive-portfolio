@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Flame, Lock, Pause, Play, RotateCcw, Trophy, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, Flame, Lock, Pause, Play, RotateCcw, Trophy, Volume2, VolumeX, Wand2 } from 'lucide-react';
 import type { ProjectLevel } from '../../data/portfolioData';
 import { PixelImage } from '../PixelImage';
-import { playRetroTone } from './audioFx';
+import { playRetroTone, setAudioSettings, stopAmbientMusic, syncAmbientMusic, triggerHaptic } from './audioFx';
+import { GameCustomizeModal } from './GameCustomizeModal';
+import { getThemePalette, loadGameCustomConfig, type GameCustomConfig } from './gameCustomization';
 
 type GameState = 'READY' | 'PLAYING' | 'PAUSED' | 'WON' | 'GAME_OVER';
 
@@ -156,10 +158,14 @@ export const TurboKartGame: React.FC<Props> = ({
   const [finalRank, setFinalRank] = useState(1);
   const [score, setScore] = useState(0);
   const [muted, setMuted] = useState(false);
+  const [customConfig, setCustomConfig] = useState<GameCustomConfig>(() => loadGameCustomConfig('turbo-kart'));
+  const [customizeOpen, setCustomizeOpen] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef<GameState>('READY');
   const mutedRef = useRef(false);
+  const customRef = useRef<GameCustomConfig>(customConfig);
+  const customizeOpenRef = useRef(false);
   const onProgressRef = useRef(onProgress);
   const keysRef = useRef({ left: false, right: false, up: false, down: false, nitro: false });
   const simRef = useRef<any>(null);
@@ -167,6 +173,25 @@ export const TurboKartGame: React.FC<Props> = ({
   useEffect(() => {
     mutedRef.current = muted;
   }, [muted]);
+
+  useEffect(() => {
+    customRef.current = customConfig;
+    setAudioSettings(customConfig.settings.volume, customConfig.settings.sfxEnabled);
+  }, [customConfig]);
+
+  useEffect(() => {
+    customizeOpenRef.current = customizeOpen;
+  }, [customizeOpen]);
+
+  useEffect(() => {
+    syncAmbientMusic(
+      gameState === 'PLAYING' && customConfig.settings.musicEnabled,
+      'turbo-kart',
+      customConfig.settings.volume,
+      muted
+    );
+    return () => stopAmbientMusic();
+  }, [gameState, customConfig.settings.musicEnabled, customConfig.settings.volume, muted]);
 
   useEffect(() => {
     onProgressRef.current = onProgress;
@@ -252,6 +277,7 @@ export const TurboKartGame: React.FC<Props> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (customizeOpenRef.current) return;
       if (stateRef.current !== 'PLAYING' && stateRef.current !== 'PAUSED') return;
       if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', ' '].includes(e.key)) {
         e.preventDefault();
@@ -331,20 +357,35 @@ export const TurboKartGame: React.FC<Props> = ({
       if (keysRef.current.left) sim.angle -= turnRate * dt;
       if (keysRef.current.right) sim.angle += turnRate * dt;
 
+      const cfg = customRef.current;
+      const fxCount = cfg.settings.fxIntensity === 'low' ? 0 : cfg.settings.fxIntensity === 'high' ? 2 : 1;
+
       const usingNitro = keysRef.current.nitro && sim.nitro > 4 && (keysRef.current.up || sim.speed > 60);
       sim.boosting = usingNitro;
       if (usingNitro) {
         sim.nitro = Math.max(0, sim.nitro - 38 * dt);
-        sim.particles.push({
-          x: sim.px - Math.cos(sim.angle) * 16,
-          y: sim.py - Math.sin(sim.angle) * 16,
-          vx: -Math.cos(sim.angle) * 80 + (Math.random() - 0.5) * 40,
-          vy: -Math.sin(sim.angle) * 80 + (Math.random() - 0.5) * 40,
-          life: 0.25,
-          color: '#FFE885',
-        });
+        for (let k = 0; k < Math.max(1, fxCount); k++) {
+          sim.particles.push({
+            x: sim.px - Math.cos(sim.angle) * 16,
+            y: sim.py - Math.sin(sim.angle) * 16,
+            vx: -Math.cos(sim.angle) * 80 + (Math.random() - 0.5) * 40,
+            vy: -Math.sin(sim.angle) * 80 + (Math.random() - 0.5) * 40,
+            life: 0.25,
+            color: cfg.effectColor,
+          });
+        }
       } else {
         sim.nitro = Math.min(100, sim.nitro + sim.kartDef.nitroRate * 0.45 * dt);
+        if (cfg.trailStyle !== 'none' && fxCount > 0 && Math.abs(sim.speed) > 110 && Math.random() < 0.45 * fxCount) {
+          sim.particles.push({
+            x: sim.px - Math.cos(sim.angle) * 15,
+            y: sim.py - Math.sin(sim.angle) * 15,
+            vx: (Math.random() - 0.5) * 24,
+            vy: (Math.random() - 0.5) * 24,
+            life: cfg.trailStyle === 'ribbon' ? 0.34 : 0.2,
+            color: cfg.trailStyle === 'stars' ? '#FFE885' : cfg.effectColor,
+          });
+        }
       }
 
       // Check if on road using normalized ellipse distance
@@ -355,6 +396,7 @@ export const TurboKartGame: React.FC<Props> = ({
 
       const maxSpd =
         (usingNitro ? sim.kartDef.topSpeed * 1.32 : sim.kartDef.topSpeed) *
+        cfg.settings.speedScale *
         (offRoad ? 0.58 : 1) *
         (sim.hitSlowTimer > 0 ? 0.52 : 1);
 
@@ -414,12 +456,19 @@ export const TurboKartGame: React.FC<Props> = ({
           sim.hitSlowTimer = 0.9;
           sim.speed *= 0.45;
           playRetroTone(mutedRef.current, 180, 0.16, 'sawtooth', 90);
+          triggerHaptic(customRef.current.settings.vibrationEnabled, 45);
         }
       }
 
       // AI Opponents
+      const diffMult =
+        customRef.current.settings.difficulty === 'easy'
+          ? 0.88
+          : customRef.current.settings.difficulty === 'hard'
+            ? 1.08
+            : 1.0;
       for (const ai of sim.ais) {
-        const angularVel = ai.speed / 315;
+        const angularVel = (ai.speed * diffMult * customRef.current.settings.speedScale) / 315;
         ai.theta += angularVel * dt;
         if (ai.theta >= Math.PI * 2) {
           ai.theta -= Math.PI * 2;
@@ -450,13 +499,21 @@ export const TurboKartGame: React.FC<Props> = ({
       y: number,
       angle: number,
       color: string,
-      trim: string
+      trim: string,
+      isPlayer = false
     ) => {
+      const cfg = customRef.current;
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(angle);
       // Wheels
-      ctx.fillStyle = '#1D1B2A';
+      const wheelCol =
+        isPlayer && cfg.secondaryStyle === 'neon'
+          ? cfg.effectColor
+          : isPlayer && cfg.secondaryStyle === 'chrome'
+            ? '#E2E8F0'
+            : '#1D1B2A';
+      ctx.fillStyle = wheelCol;
       ctx.fillRect(-13, -13, 8, 5);
       ctx.fillRect(5, -13, 8, 5);
       ctx.fillRect(-13, 8, 8, 5);
@@ -467,6 +524,22 @@ export const TurboKartGame: React.FC<Props> = ({
       ctx.strokeStyle = '#252136';
       ctx.lineWidth = 2;
       ctx.strokeRect(-15, -9, 30, 18);
+      // Skin overlays for player kart
+      if (isPlayer) {
+        if (cfg.skin === 'stripes') {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(-15, -3, 30, 2);
+          ctx.fillRect(-15, 1, 30, 2);
+        } else if (cfg.skin === 'flames') {
+          ctx.fillStyle = cfg.effectColor;
+          ctx.fillRect(-12, -7, 10, 14);
+        } else if (cfg.skin === 'starburst') {
+          ctx.fillStyle = '#FFE885';
+          ctx.beginPath();
+          ctx.arc(6, 0, 4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
       // Trim & helmet
       ctx.fillStyle = trim;
       ctx.fillRect(4, -6, 8, 12);
@@ -492,21 +565,24 @@ export const TurboKartGame: React.FC<Props> = ({
       const camX = Math.max(0, Math.min(WORLD_W - W, sim.px - W / 2));
       const camY = Math.max(0, Math.min(WORLD_H - H, sim.py - H / 2));
 
-      ctx.fillStyle = sim.trackDef.grassBg;
+      const cfg = customRef.current;
+      const themePal = cfg.theme === 'default' ? null : getThemePalette(cfg.theme);
+
+      ctx.fillStyle = themePal ? themePal.ground : sim.trackDef.grassBg;
       ctx.fillRect(0, 0, W, H);
 
       ctx.save();
       ctx.translate(-Math.round(camX), -Math.round(camY));
 
       // Outer Curb
-      ctx.strokeStyle = sim.trackDef.curbA;
+      ctx.strokeStyle = themePal ? themePal.curbA : sim.trackDef.curbA;
       ctx.lineWidth = ROAD_HALF_W * 2 + 14;
       ctx.beginPath();
       ctx.ellipse(CX, CY, RX, RY, 0, 0, Math.PI * 2);
       ctx.stroke();
 
       // Road Surface
-      ctx.strokeStyle = sim.trackDef.roadColor;
+      ctx.strokeStyle = themePal ? themePal.road : sim.trackDef.roadColor;
       ctx.lineWidth = ROAD_HALF_W * 2;
       ctx.beginPath();
       ctx.ellipse(CX, CY, RX, RY, 0, 0, Math.PI * 2);
@@ -565,11 +641,12 @@ export const TurboKartGame: React.FC<Props> = ({
         const pt = trackPoint(ai.theta, ai.lane);
         const nextPt = trackPoint(ai.theta + 0.05, ai.lane);
         const aiAngle = Math.atan2(nextPt.y - pt.y, nextPt.x - pt.x);
-        drawKart(ctx, pt.x, pt.y, aiAngle, ai.color, '#252136');
+        drawKart(ctx, pt.x, pt.y, aiAngle, ai.color, '#252136', false);
       }
 
       // Player Kart
-      drawKart(ctx, sim.px, sim.py, sim.angle, sim.kartDef.color, sim.kartDef.trim);
+      const playerColor = cfg.primaryColor === 'default' ? sim.kartDef.color : cfg.primaryColor;
+      drawKart(ctx, sim.px, sim.py, sim.angle, playerColor, sim.kartDef.trim, true);
 
       ctx.restore();
 
@@ -697,14 +774,24 @@ export const TurboKartGame: React.FC<Props> = ({
                 </p>
                 <p className="text-[11px] text-white/80">Steer: Arrow / WASD · Nitro: Space</p>
               </div>
-              <button
-                type="button"
-                onClick={startRace}
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 rounded-xl text-xs sm:text-sm font-pixel bg-[#FFE885] hover:bg-[#FFD952] text-[#1D1B2A] pixel-btn whitespace-nowrap shrink-0"
-              >
-                <Play className="w-4 h-4 fill-current" />
-                <span>START GAME</span>
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setCustomizeOpen(true)}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#D9C4FF] hover:bg-[#E7D8FF] text-[#1D1B2A] pixel-btn whitespace-nowrap cursor-pointer"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  <span>CUSTOMIZE</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={startRace}
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 rounded-xl text-xs sm:text-sm font-pixel bg-[#FFE885] hover:bg-[#FFD952] text-[#1D1B2A] pixel-btn whitespace-nowrap shrink-0"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>START GAME</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -727,6 +814,17 @@ export const TurboKartGame: React.FC<Props> = ({
                   <div className="h-full bg-[#FFE885]" style={{ width: `${nitro}%` }} />
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (gameState === 'PLAYING') togglePause();
+                  setCustomizeOpen(true);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-pixel bg-[#D9C4FF] text-[#1D1B2A] border-2 border-[#252136] cursor-pointer"
+              >
+                <Wand2 className="w-3 h-3" />
+                <span>CUSTOMIZE</span>
+              </button>
               <button
                 type="button"
                 onClick={togglePause}
@@ -804,51 +902,63 @@ export const TurboKartGame: React.FC<Props> = ({
             <span className="text-xs text-[#4A445E] dark:text-[#C9C3DC]">
               Steer: Arrow / WASD · Nitro: Space
             </span>
-            <div className="flex items-center gap-1.5 ml-auto">
-              <button
-                type="button"
-                onPointerDown={() => { keysRef.current.left = true; }}
-                onPointerUp={() => { keysRef.current.left = false; }}
-                onPointerLeave={() => { keysRef.current.left = false; }}
-                onPointerCancel={() => { keysRef.current.left = false; }}
-                className="min-w-[42px] min-h-[36px] rounded-lg font-pixel text-xs bg-[#EFE7FF] dark:bg-[#2E2647] text-[#1D1B2A] dark:text-[#F4F1FA] border-2 border-[#252136]"
-              >
-                ◀
-              </button>
-              <button
-                type="button"
-                onPointerDown={() => { keysRef.current.up = true; }}
-                onPointerUp={() => { keysRef.current.up = false; }}
-                onPointerLeave={() => { keysRef.current.up = false; }}
-                onPointerCancel={() => { keysRef.current.up = false; }}
-                className="min-w-[54px] min-h-[36px] px-2 rounded-lg font-pixel text-[10px] bg-[#A6F0CC] text-[#12261D] border-2 border-[#252136]"
-              >
-                GAS
-              </button>
-              <button
-                type="button"
-                onPointerDown={() => { keysRef.current.nitro = true; keysRef.current.up = true; }}
-                onPointerUp={() => { keysRef.current.nitro = false; keysRef.current.up = false; }}
-                onPointerLeave={() => { keysRef.current.nitro = false; keysRef.current.up = false; }}
-                onPointerCancel={() => { keysRef.current.nitro = false; keysRef.current.up = false; }}
-                className="min-w-[60px] min-h-[36px] px-2 rounded-lg font-pixel text-[10px] bg-[#FFE885] text-[#1D1B2A] border-2 border-[#252136]"
-              >
-                NITRO
-              </button>
-              <button
-                type="button"
-                onPointerDown={() => { keysRef.current.right = true; }}
-                onPointerUp={() => { keysRef.current.right = false; }}
-                onPointerLeave={() => { keysRef.current.right = false; }}
-                onPointerCancel={() => { keysRef.current.right = false; }}
-                className="min-w-[42px] min-h-[36px] rounded-lg font-pixel text-xs bg-[#EFE7FF] dark:bg-[#2E2647] text-[#1D1B2A] dark:text-[#F4F1FA] border-2 border-[#252136]"
-              >
-                ▶
-              </button>
-            </div>
+            {customConfig.settings.controlPref !== 'keyboard' && (
+              <div className="flex items-center gap-1.5 ml-auto">
+                <button
+                  type="button"
+                  onPointerDown={() => { keysRef.current.left = true; }}
+                  onPointerUp={() => { keysRef.current.left = false; }}
+                  onPointerLeave={() => { keysRef.current.left = false; }}
+                  onPointerCancel={() => { keysRef.current.left = false; }}
+                  className="min-w-[42px] min-h-[36px] rounded-lg font-pixel text-xs bg-[#EFE7FF] dark:bg-[#2E2647] text-[#1D1B2A] dark:text-[#F4F1FA] border-2 border-[#252136]"
+                >
+                  ◀
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={() => { keysRef.current.up = true; }}
+                  onPointerUp={() => { keysRef.current.up = false; }}
+                  onPointerLeave={() => { keysRef.current.up = false; }}
+                  onPointerCancel={() => { keysRef.current.up = false; }}
+                  className="min-w-[54px] min-h-[36px] px-2 rounded-lg font-pixel text-[10px] bg-[#A6F0CC] text-[#12261D] border-2 border-[#252136]"
+                >
+                  GAS
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={() => { keysRef.current.nitro = true; keysRef.current.up = true; }}
+                  onPointerUp={() => { keysRef.current.nitro = false; keysRef.current.up = false; }}
+                  onPointerLeave={() => { keysRef.current.nitro = false; keysRef.current.up = false; }}
+                  onPointerCancel={() => { keysRef.current.nitro = false; keysRef.current.up = false; }}
+                  className="min-w-[60px] min-h-[36px] px-2 rounded-lg font-pixel text-[10px] bg-[#FFE885] text-[#1D1B2A] border-2 border-[#252136]"
+                >
+                  NITRO
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={() => { keysRef.current.right = true; }}
+                  onPointerUp={() => { keysRef.current.right = false; }}
+                  onPointerLeave={() => { keysRef.current.right = false; }}
+                  onPointerCancel={() => { keysRef.current.right = false; }}
+                  className="min-w-[42px] min-h-[36px] rounded-lg font-pixel text-xs bg-[#EFE7FF] dark:bg-[#2E2647] text-[#1D1B2A] dark:text-[#F4F1FA] border-2 border-[#252136]"
+                >
+                  ▶
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
+
+      <GameCustomizeModal
+        open={customizeOpen}
+        gameId="turbo-kart"
+        gameTitle="Turbo Kart Rush"
+        initialConfig={customConfig}
+        muted={muted}
+        onApply={setCustomConfig}
+        onClose={() => setCustomizeOpen(false)}
+      />
     </div>
   );
 };

@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Lock, Pause, Play, RotateCcw, TrainFront, Trophy, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, Lock, Pause, Play, RotateCcw, TrainFront, Trophy, Volume2, VolumeX, Wand2 } from 'lucide-react';
 import type { ProjectLevel } from '../../data/portfolioData';
 import { PixelImage } from '../PixelImage';
-import { playDualHorn, playNoiseBurst, playRetroTone } from './audioFx';
+import { playDualHorn, playNoiseBurst, playRetroTone, setAudioSettings, stopAmbientMusic, syncAmbientMusic, triggerHaptic } from './audioFx';
+import { GameCustomizeModal } from './GameCustomizeModal';
+import { getThemePalette, loadGameCustomConfig, type GameCustomConfig } from './gameCustomization';
 
 type GameState = 'READY' | 'YARD' | 'PLAYING' | 'PAUSED' | 'WON' | 'GAME_OVER';
 
@@ -80,10 +82,14 @@ export const MetroExpressGame: React.FC<Props> = ({
   const [boardingPct, setBoardingPct] = useState(0);
   const [score, setScore] = useState(0);
   const [muted, setMuted] = useState(false);
+  const [customConfig, setCustomConfig] = useState<GameCustomConfig>(() => loadGameCustomConfig('metro-express'));
+  const [customizeOpen, setCustomizeOpen] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef<GameState>('READY');
   const mutedRef = useRef(false);
+  const customRef = useRef<GameCustomConfig>(customConfig);
+  const customizeOpenRef = useRef(false);
   const onProgressRef = useRef(onProgress);
   const simRef = useRef<any>(null);
 
@@ -94,6 +100,25 @@ export const MetroExpressGame: React.FC<Props> = ({
   useEffect(() => {
     mutedRef.current = muted;
   }, [muted]);
+
+  useEffect(() => {
+    customRef.current = customConfig;
+    setAudioSettings(customConfig.settings.volume, customConfig.settings.sfxEnabled);
+  }, [customConfig]);
+
+  useEffect(() => {
+    customizeOpenRef.current = customizeOpen;
+  }, [customizeOpen]);
+
+  useEffect(() => {
+    syncAmbientMusic(
+      gameState === 'PLAYING' && customConfig.settings.musicEnabled,
+      'metro-express',
+      customConfig.settings.volume,
+      muted
+    );
+    return () => stopAmbientMusic();
+  }, [gameState, customConfig.settings.musicEnabled, customConfig.settings.volume, muted]);
 
   useEffect(() => {
     onProgressRef.current = onProgress;
@@ -189,6 +214,7 @@ export const MetroExpressGame: React.FC<Props> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (customizeOpenRef.current) return;
       if (stateRef.current !== 'PLAYING' && stateRef.current !== 'PAUSED') return;
       const target = e.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
@@ -253,22 +279,29 @@ export const MetroExpressGame: React.FC<Props> = ({
     const update = (dt: number) => {
       const sim = simRef.current;
       if (!sim) return;
+      const cfg = customRef.current;
+      const paceScale = cfg.settings.speedScale;
+      const diff = cfg.settings.difficulty;
+      const speedTolerance = diff === 'easy' ? 8 : diff === 'hard' ? 1 : 4;
+      const redSignalPenalty = diff === 'easy' ? 18 : diff === 'hard' ? 40 : 30;
+      const stationTol = diff === 'easy' ? 95 : diff === 'hard' ? 60 : 78;
+
       sim.elapsed += dt;
       if (sim.bannerTimer > 0) sim.bannerTimer = Math.max(0, sim.bannerTimer - dt);
       if (sim.overspeedWarnCd > 0) sim.overspeedWarnCd = Math.max(0, sim.overspeedWarnCd - dt);
 
       // Momentum + Braking physics (cannot move while doors are open)
       if (!sim.doorsOpen) {
-        const accelForce = (sim.throttle / 100) * sim.train.accel;
-        const brakeForce = (sim.brake / 100) * sim.train.brakePow;
+        const accelForce = (sim.throttle / 100) * sim.train.accel * paceScale;
+        const brakeForce = (sim.brake / 100) * sim.train.brakePow * paceScale;
         const drag = 2.6 + sim.speed * 0.04;
         sim.speed = Math.max(0, Math.min(sim.train.maxKmh, sim.speed + (accelForce - brakeForce - drag) * dt));
       } else {
         sim.speed = 0;
       }
 
-      // 1 km/h ≈ 1.45 distance units/sec so routes take ~45-65 seconds!
-      sim.pos += sim.speed * 1.45 * dt;
+      // 1 km/h ≈ 1.45 distance units/sec scaled by speedScale
+      sim.pos += sim.speed * 1.45 * paceScale * dt;
 
       // Rhythmic railway track clack sound
       if (sim.speed > 10) {
@@ -280,13 +313,14 @@ export const MetroExpressGame: React.FC<Props> = ({
       }
 
       // Speed limit enforcement
-      if (sim.speed > sim.route.speedLimit + 4 && sim.overspeedWarnCd <= 0) {
+      if (sim.speed > sim.route.speedLimit + speedTolerance && sim.overspeedWarnCd <= 0) {
         sim.overspeedWarnCd = 1.4;
         sim.satisfaction = Math.max(0, sim.satisfaction - 8);
         setSatisfaction(sim.satisfaction);
         sim.bannerText = `OVERSPEED! Keep under ${sim.route.speedLimit} km/h!`;
         sim.bannerTimer = 1.6;
         playRetroTone(mutedRef.current, 210, 0.12, 'square');
+        triggerHaptic(cfg.settings.vibrationEnabled, 35);
         if (sim.satisfaction <= 0) {
           finishRoute(false);
           return;
@@ -310,11 +344,12 @@ export const MetroExpressGame: React.FC<Props> = ({
         if (!sig.penalized && sim.pos > sig.x + 12) {
           sig.penalized = true;
           if (sig.state === 'red') {
-            sim.satisfaction = Math.max(0, sim.satisfaction - 30);
+            sim.satisfaction = Math.max(0, sim.satisfaction - redSignalPenalty);
             setSatisfaction(sim.satisfaction);
-            sim.bannerText = 'RAN RED SIGNAL! -30% Safety!';
+            sim.bannerText = `RAN RED SIGNAL! -${redSignalPenalty}% Safety!`;
             sim.bannerTimer = 2.2;
             playRetroTone(mutedRef.current, 160, 0.25, 'sawtooth', 90);
+            triggerHaptic(cfg.settings.vibrationEnabled, 55);
             if (sim.satisfaction <= 0) {
               finishRoute(false);
               return;
@@ -328,7 +363,7 @@ export const MetroExpressGame: React.FC<Props> = ({
       for (const st of sim.stations) {
         if (st.boarded) continue;
         const offset = Math.abs(sim.pos - st.x);
-        if (offset < 78 && sim.speed < 2) {
+        if (offset < stationTol && sim.speed < 2) {
           if (!sim.doorsOpen) {
             if (sim.bannerTimer <= 0) {
               sim.bannerText = `At ${st.name}! Press D or OPEN DOORS to board!`;
@@ -345,6 +380,7 @@ export const MetroExpressGame: React.FC<Props> = ({
               sim.score += alignBonus;
               setScore(sim.score);
               playRetroTone(mutedRef.current, 587, 0.18, 'triangle', 1046);
+              triggerHaptic(cfg.settings.vibrationEnabled, 25);
               if (st.x === sim.route.dist) {
                 finishRoute(true);
                 return;
@@ -387,6 +423,8 @@ export const MetroExpressGame: React.FC<Props> = ({
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
+      const cfg = customRef.current;
+      const themePal = getThemePalette(cfg.theme);
       const inTunnel = sim.route.tunnelAt > 0 && sim.pos > sim.route.tunnelAt && sim.pos < sim.route.tunnelAt + 550;
 
       // Sky Gradient
@@ -394,6 +432,9 @@ export const MetroExpressGame: React.FC<Props> = ({
       if (inTunnel) {
         sky.addColorStop(0, '#090D16');
         sky.addColorStop(1, '#1E293B');
+      } else if (cfg.theme !== 'default') {
+        sky.addColorStop(0, themePal.skyTop);
+        sky.addColorStop(1, themePal.skyBot);
       } else {
         sky.addColorStop(0, sim.route.skyTop);
         sky.addColorStop(1, sim.route.skyBot);
@@ -437,9 +478,9 @@ export const MetroExpressGame: React.FC<Props> = ({
       }
 
       // Ground & 2.5D Track Bed
-      ctx.fillStyle = inTunnel ? '#1E293B' : '#15803D';
+      ctx.fillStyle = inTunnel ? '#1E293B' : cfg.theme !== 'default' ? themePal.ground : '#15803D';
       ctx.fillRect(0, 245, W, H - 245);
-      ctx.fillStyle = '#475569';
+      ctx.fillStyle = cfg.theme !== 'default' ? themePal.road : '#475569';
       ctx.fillRect(0, 265, W, 54);
 
       // Scrolling Railway Sleepers
@@ -507,8 +548,40 @@ export const MetroExpressGame: React.FC<Props> = ({
 
       // Express Train (2 Coaches + Aerodynamic Cab)
       const trainY = 248;
+      const bodyColor = cfg.primaryColor === 'default' ? sim.train.color : cfg.primaryColor;
+      const stripeColor = cfg.theme !== 'default' ? themePal.curbA : sim.train.stripe;
+      const beamAlpha = inTunnel ? 0.34 : 0.16;
+      const beamColor =
+        cfg.secondaryStyle === 'daylight'
+          ? `rgba(186, 230, 253, ${beamAlpha})`
+          : cfg.secondaryStyle === 'pastel'
+            ? `rgba(251, 207, 232, ${beamAlpha})`
+            : `rgba(254, 240, 138, ${beamAlpha})`;
+
+      // Speed / Rail Spark FX
+      if (sim.speed > 18) {
+        const fxCount = cfg.settings.fxIntensity === 'high' ? 8 : cfg.settings.fxIntensity === 'low' ? 2 : 5;
+        if (cfg.trailStyle === 'lines' || (cfg.trailStyle === 'air' && cfg.settings.fxIntensity !== 'low')) {
+          ctx.fillStyle = cfg.trailStyle === 'lines' ? cfg.effectColor : 'rgba(255, 255, 255, 0.35)';
+          for (let i = 0; i < fxCount; i++) {
+            const lx = 15 + ((sim.elapsed * 220 + i * 38) % 140);
+            const ly = trainY - 6 + (i % 4) * 9;
+            ctx.fillRect(150 - lx, ly, cfg.trailStyle === 'lines' ? 20 : 12, 2);
+          }
+        } else if (cfg.trailStyle === 'sparks') {
+          ctx.fillStyle = cfg.effectColor;
+          const wheels = [28, 70, 100, 148];
+          for (let i = 0; i < fxCount; i++) {
+            const wx = wheels[i % wheels.length];
+            const jitterX = -((sim.elapsed * 160 + i * 19) % 28);
+            const jitterY = ((i * 7) % 9) - 4;
+            ctx.fillRect(wx + jitterX, trainY + 32 + jitterY, 4, 3);
+          }
+        }
+      }
+
       // Headlight beam (illuminates tunnels!)
-      ctx.fillStyle = inTunnel ? 'rgba(254, 240, 138, 0.34)' : 'rgba(254, 240, 138, 0.14)';
+      ctx.fillStyle = beamColor;
       ctx.beginPath();
       ctx.moveTo(165, trainY + 18);
       ctx.lineTo(385, trainY - 22);
@@ -517,16 +590,14 @@ export const MetroExpressGame: React.FC<Props> = ({
       ctx.fill();
 
       // Rear coach
-      ctx.fillStyle = sim.train.color;
+      ctx.fillStyle = bodyColor;
       ctx.fillRect(14, trainY, 70, 34);
       ctx.strokeStyle = '#0F172A';
       ctx.lineWidth = 2.5;
       ctx.strokeRect(14, trainY, 70, 34);
-      ctx.fillStyle = sim.train.stripe;
-      ctx.fillRect(14, trainY + 20, 70, 6);
 
       // Lead cab
-      ctx.fillStyle = sim.train.color;
+      ctx.fillStyle = bodyColor;
       ctx.beginPath();
       ctx.moveTo(88, trainY);
       ctx.lineTo(148, trainY);
@@ -535,8 +606,31 @@ export const MetroExpressGame: React.FC<Props> = ({
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = sim.train.stripe;
-      ctx.fillRect(88, trainY + 20, 72, 6);
+
+      // Livery Stripes by skin
+      ctx.fillStyle = stripeColor;
+      if (cfg.skin === 'twin') {
+        ctx.fillRect(14, trainY + 17, 70, 3);
+        ctx.fillRect(14, trainY + 24, 70, 3);
+        ctx.fillRect(88, trainY + 17, 68, 3);
+        ctx.fillRect(88, trainY + 24, 72, 3);
+      } else if (cfg.skin === 'aero') {
+        ctx.fillRect(14, trainY + 6, 70, 10);
+        ctx.fillRect(88, trainY + 6, 62, 10);
+      } else if (cfg.skin === 'chevron') {
+        ctx.fillRect(14, trainY + 20, 70, 6);
+        ctx.beginPath();
+        ctx.moveTo(132, trainY);
+        ctx.lineTo(148, trainY);
+        ctx.lineTo(168, trainY + 34);
+        ctx.lineTo(150, trainY + 34);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        ctx.fillRect(14, trainY + 20, 70, 6);
+        ctx.fillRect(88, trainY + 20, 72, 6);
+      }
+
       // Cab Windshield & Door indicator
       ctx.fillStyle = '#0F172A';
       ctx.fillRect(130, trainY + 5, 22, 12);
@@ -667,18 +761,26 @@ export const MetroExpressGame: React.FC<Props> = ({
                   W/S Throttle &amp; Brake · Space/H Horn · D Doors
                 </p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setCustomizeOpen(true)}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#A6F0CC] hover:bg-[#8CE8BC] text-[#12261D] pixel-btn cursor-pointer"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  <span>CUSTOMIZE</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => setGameState((s) => (s === 'YARD' ? 'READY' : 'YARD'))}
-                  className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#D9C4FF] text-[#1D1B2A] pixel-btn"
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#D9C4FF] text-[#1D1B2A] pixel-btn cursor-pointer"
                 >
                   {gameState === 'YARD' ? 'ROUTES' : 'TRAINS'}
                 </button>
                 <button
                   type="button"
                   onClick={startRoute}
-                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 rounded-xl text-xs sm:text-sm font-pixel bg-[#FFE885] hover:bg-[#FFD952] text-[#1D1B2A] pixel-btn whitespace-nowrap"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 rounded-xl text-xs sm:text-sm font-pixel bg-[#FFE885] hover:bg-[#FFD952] text-[#1D1B2A] pixel-btn whitespace-nowrap cursor-pointer"
                 >
                   <Play className="w-4 h-4 fill-current" />
                   <span>DEPART!</span>
@@ -697,7 +799,18 @@ export const MetroExpressGame: React.FC<Props> = ({
               {boardingPct > 0 && <span className="text-[#5B35B5]">BOARDING {boardingPct}%</span>}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (gameState === 'PLAYING') togglePause();
+                  setCustomizeOpen(true);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-pixel bg-[#D9C4FF] text-[#1D1B2A] border-2 border-[#252136] cursor-pointer"
+              >
+                <Wand2 className="w-3 h-3" />
+                <span>CUSTOMIZE</span>
+              </button>
               <button
                 type="button"
                 onClick={togglePause}
@@ -770,68 +883,86 @@ export const MetroExpressGame: React.FC<Props> = ({
 
           {/* Realistic Cockpit Controls Bar: Throttle Slider, Air-Brake Slider, Horn & Doors */}
           <div className="px-3 py-2.5 bg-[#FFFFFF] dark:bg-[#1D192B] border-t-2 border-[#252136]/20 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="flex items-center gap-1.5 text-[10px] font-pixel text-[#126E47] dark:text-[#9CF3C8]">
-                <span>THROTTLE</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={throttle}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    setThrottle(v);
-                    if (v > 0) setBrake(0);
-                    if (simRef.current) {
-                      simRef.current.throttle = v;
-                      if (v > 0) simRef.current.brake = 0;
-                    }
-                  }}
-                  className="w-20 accent-[#22C55E]"
-                />
-              </label>
-              <label className="flex items-center gap-1.5 text-[10px] font-pixel text-[#9F3F14] dark:text-[#FCA5A5]">
-                <span>BRAKE</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={brake}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    setBrake(v);
-                    if (v > 0) setThrottle(0);
-                    if (simRef.current) {
-                      simRef.current.brake = v;
-                      if (v > 0) simRef.current.throttle = 0;
-                    }
-                  }}
-                  className="w-20 accent-[#EF4444]"
-                />
-              </label>
-            </div>
+            {customConfig.settings.controlPref === 'keyboard' ? (
+              <span className="text-xs text-[#4A445E] dark:text-[#C9C3DC]">
+                Keyboard Controls: W/↑ Throttle · S/↓ Brake · Space/H Horn · D Doors
+              </span>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="flex items-center gap-1.5 text-[10px] font-pixel text-[#126E47] dark:text-[#9CF3C8]">
+                    <span>THROTTLE</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={throttle}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setThrottle(v);
+                        if (v > 0) setBrake(0);
+                        if (simRef.current) {
+                          simRef.current.throttle = v;
+                          if (v > 0) simRef.current.brake = 0;
+                        }
+                      }}
+                      className="w-20 accent-[#22C55E]"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1.5 text-[10px] font-pixel text-[#9F3F14] dark:text-[#FCA5A5]">
+                    <span>BRAKE</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={brake}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setBrake(v);
+                        if (v > 0) setThrottle(0);
+                        if (simRef.current) {
+                          simRef.current.brake = v;
+                          if (v > 0) simRef.current.throttle = 0;
+                        }
+                      }}
+                      className="w-20 accent-[#EF4444]"
+                    />
+                  </label>
+                </div>
 
-            <div className="flex items-center gap-2 ml-auto">
-              <button
-                type="button"
-                onClick={blowHorn}
-                className="min-h-[36px] px-3 rounded-lg font-pixel text-[10px] bg-[#FFE885] text-[#1D1B2A] border-2 border-[#252136]"
-              >
-                HORN
-              </button>
-              <button
-                type="button"
-                onClick={toggleDoors}
-                className={`min-h-[36px] px-3 rounded-lg font-pixel text-[10px] border-2 border-[#252136] ${
-                  doorsOpen ? 'bg-[#A6F0CC] text-[#12261D]' : 'bg-[#D9C4FF] text-[#1D1B2A]'
-                }`}
-              >
-                {doorsOpen ? 'CLOSE DOORS' : 'OPEN DOORS'}
-              </button>
-            </div>
+                <div className="flex items-center gap-2 ml-auto">
+                  <button
+                    type="button"
+                    onClick={blowHorn}
+                    className="min-h-[36px] px-3 rounded-lg font-pixel text-[10px] bg-[#FFE885] text-[#1D1B2A] border-2 border-[#252136]"
+                  >
+                    HORN
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleDoors}
+                    className={`min-h-[36px] px-3 rounded-lg font-pixel text-[10px] border-2 border-[#252136] ${
+                      doorsOpen ? 'bg-[#A6F0CC] text-[#12261D]' : 'bg-[#D9C4FF] text-[#1D1B2A]'
+                    }`}
+                  >
+                    {doorsOpen ? 'CLOSE DOORS' : 'OPEN DOORS'}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
+
+      <GameCustomizeModal
+        open={customizeOpen}
+        gameId="metro-express"
+        gameTitle="Metro Express Simulator"
+        initialConfig={customConfig}
+        muted={muted}
+        onApply={(next) => setCustomConfig(next)}
+        onClose={() => setCustomizeOpen(false)}
+      />
     </div>
   );
 };

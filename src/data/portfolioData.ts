@@ -116,6 +116,7 @@ export const profileData = {
   name: 'Anjali',
   headline: "HI, I'M ANJALI!",
   subtitle: 'Creative Mind. Curious Soul. Digital Dreamer.',
+  tagline: 'Level Up Your Experience!',
   heroIntro:
     'I design playful, human-centered interfaces and build joyful web experiences inspired by classic 90s games, crisp visual storytelling, and thoughtful craft.',
   heroPrimaryCta: 'Explore My World',

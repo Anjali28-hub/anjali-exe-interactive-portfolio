@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Crosshair, Lock, Pause, Play, RotateCcw, Trophy, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, Crosshair, Lock, Pause, Play, RotateCcw, Trophy, Volume2, VolumeX, Wand2 } from 'lucide-react';
 import type { ProjectLevel } from '../../data/portfolioData';
 import { PixelImage } from '../PixelImage';
-import { playNoiseBurst, playRetroTone } from './audioFx';
+import { playNoiseBurst, playRetroTone, setAudioSettings, stopAmbientMusic, syncAmbientMusic, triggerHaptic } from './audioFx';
+import { GameCustomizeModal } from './GameCustomizeModal';
+import { getThemePalette, loadGameCustomConfig, type GameCustomConfig } from './gameCustomization';
 
 type GameState = 'READY' | 'ARMORY' | 'PLAYING' | 'PAUSED' | 'WON' | 'GAME_OVER';
 type RangeId = 'meadow' | 'forest' | 'stadium';
@@ -78,10 +80,14 @@ export const GrandArcheryGame: React.FC<Props> = ({
   const [combo, setCombo] = useState(0);
   const [windMph, setWindMph] = useState(0);
   const [muted, setMuted] = useState(false);
+  const [customConfig, setCustomConfig] = useState<GameCustomConfig>(() => loadGameCustomConfig('grand-archery'));
+  const [customizeOpen, setCustomizeOpen] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef<GameState>('READY');
   const mutedRef = useRef(false);
+  const customRef = useRef<GameCustomConfig>(customConfig);
+  const customizeOpenRef = useRef(false);
   const onProgressRef = useRef(onProgress);
   const keysRef = useRef({ up: false, down: false, draw: false });
   const simRef = useRef<any>(null);
@@ -95,12 +101,37 @@ export const GrandArcheryGame: React.FC<Props> = ({
   }, [muted]);
 
   useEffect(() => {
+    customRef.current = customConfig;
+    setAudioSettings(customConfig.settings.volume, customConfig.settings.sfxEnabled);
+  }, [customConfig]);
+
+  useEffect(() => {
+    customizeOpenRef.current = customizeOpen;
+  }, [customizeOpen]);
+
+  useEffect(() => {
+    syncAmbientMusic(
+      gameState === 'PLAYING' && customConfig.settings.musicEnabled,
+      'grand-archery',
+      customConfig.settings.volume,
+      muted
+    );
+    return () => stopAmbientMusic();
+  }, [gameState, customConfig.settings.musicEnabled, customConfig.settings.volume, muted]);
+
+  useEffect(() => {
     onProgressRef.current = onProgress;
   }, [onProgress]);
 
   const rollWind = (rId: RangeId) => {
     const r = RANGES.find((x) => x.id === rId) ?? RANGES[0];
-    return Math.round((Math.random() * 2 - 1) * r.windMax);
+    const diffMult =
+      customRef.current.settings.difficulty === 'easy'
+        ? 0.7
+        : customRef.current.settings.difficulty === 'hard'
+          ? 1.25
+          : 1;
+    return Math.round((Math.random() * 2 - 1) * r.windMax * diffMult);
   };
 
   const createSim = useCallback((rId: RangeId, bId: string) => {
@@ -127,6 +158,7 @@ export const GrandArcheryGame: React.FC<Props> = ({
       bonusY: 96,
       bonusHit: false,
       arrow: null as null | { x: number; y: number; vx: number; vy: number; angle: number },
+      arrowTrail: [] as Array<{ x: number; y: number }>,
       stuckArrows: [] as Array<{ dx: number; dy: number; angle: number }>,
       slowMoTimer: 0,
       zoomFactor: 1,
@@ -135,6 +167,7 @@ export const GrandArcheryGame: React.FC<Props> = ({
       bannerText: 'Round 1: Pull & Release to Shoot!',
       bannerTimer: 2.4,
       particles: [] as Array<{ x: number; y: number; vx: number; vy: number; life: number; color: string }>,
+      hitRings: [] as Array<{ x: number; y: number; radius: number; life: number; color: string }>,
       grass: Array.from({ length: 34 }, (_, i) => ({ x: i * 20, h: 14 + (i % 4) * 6, phase: i * 0.4 })),
     };
   }, []);
@@ -161,7 +194,8 @@ export const GrandArcheryGame: React.FC<Props> = ({
     sim.drawPower = 0;
     const swayOffset = Math.sin(sim.elapsed * 3.1) * 0.045 * sim.bow.sway;
     const ang = sim.aimAngle + swayOffset;
-    const speed = 340 + pwr * 470;
+    const speed = (340 + pwr * 470) * customRef.current.settings.speedScale;
+    sim.arrowTrail = [];
     sim.arrow = {
       x: sim.bowX + Math.cos(ang) * 26,
       y: sim.bowY + Math.sin(ang) * 26,
@@ -185,6 +219,7 @@ export const GrandArcheryGame: React.FC<Props> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (customizeOpenRef.current) return;
       if (stateRef.current !== 'PLAYING' && stateRef.current !== 'PAUSED') return;
       const target = e.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
@@ -247,7 +282,13 @@ export const GrandArcheryGame: React.FC<Props> = ({
     };
 
     const resolveRound = (sim: any, playerRingScore: number) => {
-      const aiScore = Math.min(10, Math.max(3, sim.range.aiBase + Math.floor(Math.random() * 4) - 1));
+      const diffOffset =
+        customRef.current.settings.difficulty === 'easy'
+          ? -1
+          : customRef.current.settings.difficulty === 'hard'
+            ? 1
+            : 0;
+      const aiScore = Math.min(10, Math.max(3, sim.range.aiBase + diffOffset + Math.floor(Math.random() * 4) - 1));
       if (playerRingScore >= aiScore && playerRingScore > 0) {
         sim.playerWins += 1;
         setPlayerWins(sim.playerWins);
@@ -306,14 +347,48 @@ export const GrandArcheryGame: React.FC<Props> = ({
       }
       sim.bonusY = 92 + Math.sin(sim.elapsed * 2.8) * 14;
 
+      const cfg = customRef.current;
+      const fxCount = cfg.settings.fxIntensity === 'high' ? 18 : cfg.settings.fxIntensity === 'low' ? 6 : 11;
+      const confettiPalette = ['#F472B6', '#A6F0CC', '#FFE885', '#38BDF8'];
+      const spawnHitBurst = (hx: number, hy: number, isBullseye: boolean) => {
+        for (let i = 0; i < fxCount; i++) {
+          const pCol =
+            cfg.effectColor === 'confetti'
+              ? confettiPalette[i % confettiPalette.length]
+              : cfg.effectColor === 'ring'
+                ? '#38BDF8'
+                : '#FFE885';
+          sim.particles.push({
+            x: hx,
+            y: hy,
+            vx: (Math.random() - 0.5) * (isBullseye ? 210 : 160),
+            vy: (Math.random() - 0.5) * (isBullseye ? 210 : 160),
+            life: 0.48,
+            color: pCol,
+          });
+        }
+        if (cfg.effectColor === 'ring' || isBullseye) {
+          sim.hitRings.push({
+            x: hx,
+            y: hy,
+            radius: 6,
+            life: 0.45,
+            color: cfg.effectColor === 'ring' ? '#38BDF8' : '#FFE885',
+          });
+        }
+      };
+
       if (sim.arrow) {
         const a = sim.arrow;
+        const speedMult = cfg.settings.speedScale;
         const windAccel = sim.wind * 11 * sim.bow.windRes;
-        a.vy += (360 + windAccel * 0.45) * dt;
+        a.vy += (360 * speedMult * speedMult + windAccel * 0.45) * dt;
         a.vx += windAccel * 0.35 * dt;
         a.x += a.vx * dt;
         a.y += a.vy * dt;
         a.angle = Math.atan2(a.vy, a.vx);
+        sim.arrowTrail.push({ x: a.x, y: a.y });
+        if (sim.arrowTrail.length > 16) sim.arrowTrail.shift();
 
         // Bonus suspended Lantern / Fruit target at (435, sim.bonusY)
         if (!sim.bonusHit && Math.hypot(a.x - 435, a.y - sim.bonusY) < 18) {
@@ -323,16 +398,8 @@ export const GrandArcheryGame: React.FC<Props> = ({
           setScore(sim.score);
           setCombo(sim.combo);
           playRetroTone(mutedRef.current, 784, 0.14, 'square', 1174);
-          for (let i = 0; i < 10; i++) {
-            sim.particles.push({
-              x: 435,
-              y: sim.bonusY,
-              vx: (Math.random() - 0.5) * 160,
-              vy: (Math.random() - 0.5) * 160,
-              life: 0.45,
-              color: '#FFE885',
-            });
-          }
+          triggerHaptic(cfg.settings.vibrationEnabled, 25);
+          spawnHitBurst(435, sim.bonusY, false);
         }
 
         // Check Target Board Hit Plane (x near targetX = 525, radius = 48)
@@ -342,13 +409,18 @@ export const GrandArcheryGame: React.FC<Props> = ({
             offset < 9 ? 10 : offset < 18 ? 8 : offset < 28 ? 6 : offset < 38 ? 4 : 2;
           sim.stuckArrows.push({ dx: 0, dy: a.y - sim.targetY, angle: a.angle });
           sim.arrow = null;
+          sim.arrowTrail = [];
           if (ringScore === 10) {
             sim.combo += 1;
             sim.slowMoTimer = 0.85;
             playRetroTone(mutedRef.current, 880, 0.22, 'square', 1318);
+            triggerHaptic(cfg.settings.vibrationEnabled, 45);
+            spawnHitBurst(sim.targetX, a.y, true);
           } else {
             sim.combo = ringScore >= 8 ? sim.combo + 1 : 0;
             playNoiseBurst(mutedRef.current, 0.08, 0.05);
+            triggerHaptic(cfg.settings.vibrationEnabled, 18);
+            if (cfg.effectColor === 'ring') spawnHitBurst(sim.targetX, a.y, false);
           }
           const earned = ringScore * 10 + sim.combo * 8;
           sim.score += earned;
@@ -357,6 +429,7 @@ export const GrandArcheryGame: React.FC<Props> = ({
           resolveRound(sim, ringScore);
         } else if (a.x > W + 30 || a.y > H + 20) {
           sim.arrow = null;
+          sim.arrowTrail = [];
           sim.combo = 0;
           setCombo(0);
           playNoiseBurst(mutedRef.current, 0.06, 0.03);
@@ -367,6 +440,9 @@ export const GrandArcheryGame: React.FC<Props> = ({
       sim.particles = sim.particles
         .map((p: any) => ({ ...p, x: p.x + p.vx * dt, y: p.y + p.vy * dt, life: p.life - dt }))
         .filter((p: any) => p.life > 0);
+      sim.hitRings = sim.hitRings
+        .map((r: any) => ({ ...r, radius: r.radius + 95 * dt, life: r.life - dt }))
+        .filter((r: any) => r.life > 0);
     };
 
     const render = () => {
@@ -390,9 +466,16 @@ export const GrandArcheryGame: React.FC<Props> = ({
         ctx.translate(-sim.targetX, -sim.targetY);
       }
 
-      // Scenic Background by Range
+      const cfg = customRef.current;
+      const themePal = getThemePalette(cfg.theme);
+
+      // Scenic Background by Range (or custom theme preset)
       const sky = ctx.createLinearGradient(0, 0, 0, H);
-      if (sim.range.id === 'meadow') {
+      if (cfg.theme !== 'default') {
+        sky.addColorStop(0, themePal.skyTop);
+        sky.addColorStop(0.7, themePal.skyBot);
+        sky.addColorStop(1, themePal.ground);
+      } else if (sim.range.id === 'meadow') {
         sky.addColorStop(0, '#7DD3FC');
         sky.addColorStop(0.68, '#FEF9C3');
         sky.addColorStop(1, '#86EFAC');
@@ -425,9 +508,9 @@ export const GrandArcheryGame: React.FC<Props> = ({
       }
 
       // Grass Ground & Swaying Blades
-      ctx.fillStyle = sim.range.id === 'forest' ? '#14532D' : '#16A34A';
+      ctx.fillStyle = cfg.theme !== 'default' ? themePal.ground : sim.range.id === 'forest' ? '#14532D' : '#16A34A';
       ctx.fillRect(0, H - 56, W, 56);
-      ctx.strokeStyle = '#4ADE80';
+      ctx.strokeStyle = cfg.theme !== 'default' ? themePal.accent : '#4ADE80';
       ctx.lineWidth = 2;
       for (const g of sim.grass) {
         const sway = Math.sin(sim.elapsed * 2.6 + g.phase) * (3 + Math.abs(sim.wind) * 0.4);
@@ -495,6 +578,7 @@ export const GrandArcheryGame: React.FC<Props> = ({
       }
 
       // Stuck Arrows
+      const fletchColor = cfg.secondaryStyle || '#FB7185';
       for (const sa of sim.stuckArrows) {
         ctx.save();
         ctx.translate(sim.targetX + sa.dx, sim.targetY + sa.dy);
@@ -505,7 +589,7 @@ export const GrandArcheryGame: React.FC<Props> = ({
         ctx.moveTo(-26, 0);
         ctx.lineTo(4, 0);
         ctx.stroke();
-        ctx.fillStyle = '#FB7185';
+        ctx.fillStyle = fletchColor;
         ctx.fillRect(-26, -3, 7, 6);
         ctx.restore();
       }
@@ -519,15 +603,36 @@ export const GrandArcheryGame: React.FC<Props> = ({
 
       const swayOffset = Math.sin(sim.elapsed * 3.1) * 0.045 * sim.bow.sway;
       const aimA = sim.aimAngle + swayOffset;
+      const bowLimbColor = cfg.primaryColor === 'default' ? sim.bow.color : cfg.primaryColor;
       ctx.save();
       ctx.translate(sim.bowX, sim.bowY);
       ctx.rotate(aimA);
       // Bow Limbs
-      ctx.strokeStyle = sim.bow.color;
+      ctx.strokeStyle = bowLimbColor;
       ctx.lineWidth = 4;
       ctx.beginPath();
       ctx.arc(-8, 0, 30, -1.05, 1.05);
       ctx.stroke();
+      // Bow Skin Accessories
+      if (cfg.skin === 'sight') {
+        ctx.fillStyle = '#FFE885';
+        ctx.fillRect(14, -14, 10, 3);
+        ctx.beginPath();
+        ctx.arc(24, -12.5, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (cfg.skin === 'carbon') {
+        ctx.strokeStyle = '#E2E8F0';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(14, 4);
+        ctx.lineTo(34, 8);
+        ctx.stroke();
+        ctx.fillStyle = '#FACC15';
+        ctx.fillRect(32, 6, 5, 4);
+      } else if (cfg.skin === 'royal') {
+        ctx.fillStyle = '#FFE885';
+        ctx.fillRect(16, -7, 7, 14);
+      }
       // Bowstring
       const pullDist = sim.drawing ? sim.drawPower * 18 : 0;
       ctx.strokeStyle = '#FFFFFF';
@@ -545,6 +650,8 @@ export const GrandArcheryGame: React.FC<Props> = ({
         ctx.moveTo(8 - pullDist, 0);
         ctx.lineTo(36 - pullDist, 0);
         ctx.stroke();
+        ctx.fillStyle = fletchColor;
+        ctx.fillRect(8 - pullDist, -2.5, 6, 5);
         if (sim.drawing) {
           ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
           ctx.setLineDash([4, 4]);
@@ -558,6 +665,27 @@ export const GrandArcheryGame: React.FC<Props> = ({
       }
       ctx.restore();
 
+      // Arrow Flight Trail
+      if (sim.arrow && cfg.trailStyle !== 'none' && sim.arrowTrail.length > 1) {
+        ctx.save();
+        ctx.strokeStyle = cfg.trailStyle === 'comet' ? '#FFE885' : fletchColor;
+        ctx.lineWidth = cfg.trailStyle === 'ribbon' ? 3.5 : cfg.trailStyle === 'comet' ? 2.5 : 1.5;
+        ctx.globalAlpha = cfg.trailStyle === 'crisp' ? 0.45 : 0.72;
+        ctx.beginPath();
+        sim.arrowTrail.forEach((pt: { x: number; y: number }, idx: number) => {
+          if (idx === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        });
+        ctx.stroke();
+        if (cfg.trailStyle === 'comet') {
+          ctx.fillStyle = '#FFE885';
+          for (let i = 0; i < sim.arrowTrail.length; i += 3) {
+            ctx.fillRect(sim.arrowTrail[i].x - 1.5, sim.arrowTrail[i].y - 1.5, 3, 3);
+          }
+        }
+        ctx.restore();
+      }
+
       // Flying Arrow
       if (sim.arrow) {
         ctx.save();
@@ -569,13 +697,24 @@ export const GrandArcheryGame: React.FC<Props> = ({
         ctx.moveTo(-18, 0);
         ctx.lineTo(12, 0);
         ctx.stroke();
-        ctx.fillStyle = '#FB7185';
+        ctx.fillStyle = fletchColor;
         ctx.fillRect(-20, -3, 7, 6);
         ctx.restore();
       }
 
+      for (const r of sim.hitRings) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, r.life / 0.45);
+        ctx.strokeStyle = r.color;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.ellipse(r.x, r.y, r.radius * 0.45, r.radius, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       for (const p of sim.particles) {
-        ctx.globalAlpha = Math.max(0, p.life / 0.45);
+        ctx.globalAlpha = Math.max(0, p.life / 0.48);
         ctx.fillStyle = p.color;
         ctx.fillRect(p.x, p.y, 4, 4);
       }
@@ -715,18 +854,26 @@ export const GrandArcheryGame: React.FC<Props> = ({
                   Hold &amp; Drag Mouse/Touch (or Up/Down + Hold Space) to shoot!
                 </p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setCustomizeOpen(true)}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#A6F0CC] hover:bg-[#8CE8BC] text-[#12261D] pixel-btn cursor-pointer"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  <span>CUSTOMIZE</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => setGameState((s) => (s === 'ARMORY' ? 'READY' : 'ARMORY'))}
-                  className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#D9C4FF] text-[#1D1B2A] pixel-btn"
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#D9C4FF] text-[#1D1B2A] pixel-btn cursor-pointer"
                 >
                   {gameState === 'ARMORY' ? 'RANGES' : 'BOW SHOP'}
                 </button>
                 <button
                   type="button"
                   onClick={startMatch}
-                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 rounded-xl text-xs sm:text-sm font-pixel bg-[#FFE885] hover:bg-[#FFD952] text-[#1D1B2A] pixel-btn whitespace-nowrap"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 rounded-xl text-xs sm:text-sm font-pixel bg-[#FFE885] hover:bg-[#FFD952] text-[#1D1B2A] pixel-btn whitespace-nowrap cursor-pointer"
                 >
                   <Play className="w-4 h-4 fill-current" />
                   <span>START MATCH</span>
@@ -748,7 +895,18 @@ export const GrandArcheryGame: React.FC<Props> = ({
               {combo > 1 && <span className="text-[#DB2777]">{combo}x</span>}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (gameState === 'PLAYING') togglePause();
+                  setCustomizeOpen(true);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-pixel bg-[#D9C4FF] text-[#1D1B2A] border-2 border-[#252136] cursor-pointer"
+              >
+                <Wand2 className="w-3 h-3" />
+                <span>CUSTOMIZE</span>
+              </button>
               <button
                 type="button"
                 onClick={togglePause}
@@ -839,41 +997,53 @@ export const GrandArcheryGame: React.FC<Props> = ({
             <span className="hidden sm:inline text-xs text-[#4A445E] dark:text-[#C9C3DC]">
               Hold &amp; Drag Canvas (or Up/Down + Hold Space) to Draw &amp; Shoot
             </span>
-            <div className="flex items-center gap-2 ml-auto">
-              <button
-                type="button"
-                onPointerDown={() => { keysRef.current.up = true; }}
-                onPointerUp={() => { keysRef.current.up = false; }}
-                onPointerLeave={() => { keysRef.current.up = false; }}
-                className="min-w-[42px] min-h-[36px] rounded-lg font-pixel text-xs bg-[#EFE7FF] text-[#1D1B2A] border-2 border-[#252136]"
-              >
-                AIM ▲
-              </button>
-              <button
-                type="button"
-                onPointerDown={() => { keysRef.current.down = true; }}
-                onPointerUp={() => { keysRef.current.down = false; }}
-                onPointerLeave={() => { keysRef.current.down = false; }}
-                className="min-w-[42px] min-h-[36px] rounded-lg font-pixel text-xs bg-[#EFE7FF] text-[#1D1B2A] border-2 border-[#252136]"
-              >
-                AIM ▼
-              </button>
-              <button
-                type="button"
-                onPointerDown={() => {
-                  const sim = simRef.current;
-                  if (sim && !sim.arrow && sim.roundCooldown <= 0) sim.drawing = true;
-                }}
-                onPointerUp={releaseArrow}
-                onPointerLeave={releaseArrow}
-                className="min-w-[92px] min-h-[36px] px-3 rounded-lg font-pixel text-[11px] bg-[#FFE885] text-[#1D1B2A] border-2 border-[#252136]"
-              >
-                HOLD &amp; SHOOT
-              </button>
-            </div>
+            {customConfig.settings.controlPref !== 'keyboard' && (
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onPointerDown={() => { keysRef.current.up = true; }}
+                  onPointerUp={() => { keysRef.current.up = false; }}
+                  onPointerLeave={() => { keysRef.current.up = false; }}
+                  className="min-w-[42px] min-h-[36px] rounded-lg font-pixel text-xs bg-[#EFE7FF] text-[#1D1B2A] border-2 border-[#252136]"
+                >
+                  AIM ▲
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={() => { keysRef.current.down = true; }}
+                  onPointerUp={() => { keysRef.current.down = false; }}
+                  onPointerLeave={() => { keysRef.current.down = false; }}
+                  className="min-w-[42px] min-h-[36px] rounded-lg font-pixel text-xs bg-[#EFE7FF] text-[#1D1B2A] border-2 border-[#252136]"
+                >
+                  AIM ▼
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={() => {
+                    const sim = simRef.current;
+                    if (sim && !sim.arrow && sim.roundCooldown <= 0) sim.drawing = true;
+                  }}
+                  onPointerUp={releaseArrow}
+                  onPointerLeave={releaseArrow}
+                  className="min-w-[92px] min-h-[36px] px-3 rounded-lg font-pixel text-[11px] bg-[#FFE885] text-[#1D1B2A] border-2 border-[#252136]"
+                >
+                  HOLD &amp; SHOOT
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
+
+      <GameCustomizeModal
+        open={customizeOpen}
+        gameId="grand-archery"
+        gameTitle="Grand Archery Club"
+        initialConfig={customConfig}
+        muted={muted}
+        onApply={(next) => setCustomConfig(next)}
+        onClose={() => setCustomizeOpen(false)}
+      />
     </div>
   );
 };

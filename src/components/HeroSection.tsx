@@ -122,6 +122,10 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                 {profileData.subtitle}
               </p>
 
+              <p className="font-pixel text-xs sm:text-sm tracking-wide text-[#126E47] dark:text-[#9CF3C8]">
+                {profileData.tagline}
+              </p>
+
               <p className="text-base sm:text-lg text-[#4A445E] dark:text-[#C9C3DC] leading-relaxed max-w-xl">
                 {profileData.heroIntro}
               </p>

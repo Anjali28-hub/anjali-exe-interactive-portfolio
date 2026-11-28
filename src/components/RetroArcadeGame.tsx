@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Car, Lock, Pause, Play, RotateCcw, Sparkles, Star, Volume2, VolumeX } from 'lucide-react';
+import { Car, Lock, Pause, Play, RotateCcw, Sparkles, Star, Volume2, VolumeX, Wand2 } from 'lucide-react';
 import { profileData } from '../data/portfolioData';
 import { PixelImage } from './PixelImage';
-import { playDualHorn, playNoiseBurst, playRetroTone } from './games/audioFx';
+import { playDualHorn, playNoiseBurst, playRetroTone, setAudioSettings, stopAmbientMusic, syncAmbientMusic, triggerHaptic } from './games/audioFx';
+import { GameCustomizeModal } from './games/GameCustomizeModal';
+import { getThemePalette, loadGameCustomConfig, type GameCustomConfig } from './games/gameCustomization';
 
 export type GameStatus = 'TITLE_MENU' | 'GARAGE' | 'PLAYING' | 'PAUSED' | 'WON' | 'GAME_OVER';
 
@@ -208,6 +210,8 @@ export const RetroArcadeGame: React.FC<RetroArcadeGameProps> = ({ isDark, suspen
   const [earnedStars, setEarnedStars] = useState(3);
   const [runScore, setRunScore] = useState(0);
   const [muted, setMuted] = useState(false);
+  const [customConfig, setCustomConfig] = useState<GameCustomConfig>(() => loadGameCustomConfig('drift-park'));
+  const [customizeOpen, setCustomizeOpen] = useState(false);
 
   const totalStars = Object.values(save.stars).reduce((acc, s) => acc + s, 0);
 
@@ -217,7 +221,13 @@ export const RetroArcadeGame: React.FC<RetroArcadeGameProps> = ({ isDark, suspen
   const isDarkRef = useRef(isDark);
   const suspendedRef = useRef(suspended);
   const saveRef = useRef(save);
+  const customRef = useRef<GameCustomConfig>(customConfig);
+  const customizeOpenRef = useRef(false);
   const keysRef = useRef({ left: false, right: false, gas: false, brake: false, handbrake: false });
+
+  useEffect(() => {
+    customizeOpenRef.current = customizeOpen;
+  }, [customizeOpen]);
 
   const createSim = useCallback((lvlIdx: number, carId: CarModel['id']) => {
     const lvl = LEVELS[lvlIdx] ?? LEVELS[0];
@@ -262,6 +272,21 @@ export const RetroArcadeGame: React.FC<RetroArcadeGameProps> = ({ isDark, suspen
   useEffect(() => {
     saveRef.current = save;
   }, [save]);
+
+  useEffect(() => {
+    customRef.current = customConfig;
+    setAudioSettings(customConfig.settings.volume, customConfig.settings.sfxEnabled);
+  }, [customConfig]);
+
+  useEffect(() => {
+    syncAmbientMusic(
+      status === 'PLAYING' && !suspended && customConfig.settings.musicEnabled,
+      'drift-park',
+      customConfig.settings.volume,
+      muted
+    );
+    return () => stopAmbientMusic();
+  }, [status, suspended, customConfig.settings.musicEnabled, customConfig.settings.volume, muted]);
 
   useEffect(() => {
     suspendedRef.current = suspended;
@@ -322,7 +347,7 @@ export const RetroArcadeGame: React.FC<RetroArcadeGameProps> = ({ isDark, suspen
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (suspendedRef.current) return;
+      if (suspendedRef.current || customizeOpenRef.current) return;
       const target = e.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
 
@@ -410,11 +435,13 @@ export const RetroArcadeGame: React.FC<RetroArcadeGameProps> = ({ isDark, suspen
       sim.steer += (steerTarget * 0.68 - sim.steer) * Math.min(1, dt * 9);
 
       // Acceleration / Braking / Reverse
+      const cfg = customRef.current;
+      const spdScale = cfg.settings.speedScale;
       if (keysRef.current.gas) {
         if (sim.gear === 'D') {
-          sim.speed = Math.min(sim.car.maxFwd, sim.speed + sim.car.accel * dt);
+          sim.speed = Math.min(sim.car.maxFwd * spdScale, sim.speed + sim.car.accel * spdScale * dt);
         } else {
-          sim.speed = Math.max(-sim.car.maxRev, sim.speed - sim.car.accel * 0.78 * dt);
+          sim.speed = Math.max(-sim.car.maxRev * spdScale, sim.speed - sim.car.accel * 0.78 * spdScale * dt);
         }
         if (sim.engineSfxCd <= 0) {
           sim.engineSfxCd = 0.16;
@@ -452,8 +479,9 @@ export const RetroArcadeGame: React.FC<RetroArcadeGameProps> = ({ isDark, suspen
       // Skid marks when turning fast or handbraking
       const rearX = nextX - Math.cos(sim.angle) * (sim.car.w * 0.35);
       const rearY = nextY - Math.sin(sim.angle) * (sim.car.w * 0.35);
-      if ((keysRef.current.handbrake && Math.abs(sim.speed) > 45) || (Math.abs(sim.steer) > 0.45 && Math.abs(sim.speed) > 115)) {
-        sim.skids.push({ x1: sim.prevRearX, y1: sim.prevRearY, x2: rearX, y2: rearY, alpha: 0.45 });
+      const fxAllow = cfg.settings.fxIntensity !== 'low';
+      if (fxAllow && ((keysRef.current.handbrake && Math.abs(sim.speed) > 45) || (Math.abs(sim.steer) > 0.45 && Math.abs(sim.speed) > 105))) {
+        sim.skids.push({ x1: sim.prevRearX, y1: sim.prevRearY, x2: rearX, y2: rearY, alpha: cfg.settings.fxIntensity === 'high' ? 0.72 : 0.45 });
         if (sim.skids.length > 90) sim.skids.shift();
       }
       sim.prevRearX = rearX;
@@ -490,9 +518,11 @@ export const RetroArcadeGame: React.FC<RetroArcadeGameProps> = ({ isDark, suspen
         sim.speed = -sim.speed * 0.35;
         if (sim.bumpCd <= 0) {
           sim.bumpCd = 0.7;
-          sim.condition = Math.max(0, sim.condition - 34);
+          const dmg = customRef.current.settings.difficulty === 'easy' ? 25 : customRef.current.settings.difficulty === 'hard' ? 50 : 34;
+          sim.condition = Math.max(0, sim.condition - dmg);
           setCondition(sim.condition);
           playNoiseBurst(mutedRef.current, 0.14, 0.06);
+          triggerHaptic(customRef.current.settings.vibrationEnabled, 55);
           if (sim.condition <= 0) {
             finishLevel(false);
             return;
@@ -507,7 +537,8 @@ export const RetroArcadeGame: React.FC<RetroArcadeGameProps> = ({ isDark, suspen
       const bay = sim.lvl.bay;
       const distToBay = Math.hypot(sim.x - bay.x, sim.y - bay.y);
       const diffAng = Math.abs(Math.atan2(Math.sin(sim.angle - bay.angle), Math.cos(sim.angle - bay.angle)));
-      const aligned = distToBay < 20 && (diffAng < 0.28 || Math.abs(diffAng - Math.PI) < 0.28);
+      const tol = customRef.current.settings.difficulty === 'easy' ? 24 : customRef.current.settings.difficulty === 'hard' ? 16 : 20;
+      const aligned = distToBay < tol && (diffAng < 0.28 || Math.abs(diffAng - Math.PI) < 0.28);
 
       if (aligned && Math.abs(sim.speed) < 16) {
         sim.parkHold += dt;
@@ -541,9 +572,11 @@ export const RetroArcadeGame: React.FC<RetroArcadeGameProps> = ({ isDark, suspen
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      // Asphalt / Mall Garage / Coastal Pier surface
+      // Asphalt / Mall Garage / Coastal Pier surface + Custom Theme
+      const cfg = customRef.current;
+      const themePal = cfg.theme === 'default' ? null : getThemePalette(cfg.theme);
       const theme = sim.lvl.theme;
-      ctx.fillStyle = theme === 'asphalt' ? '#2B303A' : theme === 'mall' ? '#232631' : '#334155';
+      ctx.fillStyle = themePal ? themePal.road : theme === 'asphalt' ? '#2B303A' : theme === 'mall' ? '#232631' : '#334155';
       ctx.fillRect(0, 0, W, H);
 
       // Subtle asphalt speckle grid
@@ -556,20 +589,25 @@ export const RetroArcadeGame: React.FC<RetroArcadeGameProps> = ({ isDark, suspen
 
       // Coastal water border for Coastal Pier theme
       if (theme === 'coastal') {
-        ctx.fillStyle = '#0284C7';
+        ctx.fillStyle = themePal ? themePal.skyTop : '#0284C7';
         ctx.fillRect(0, 0, W, 18);
         ctx.fillRect(0, H - 18, W, 18);
       }
 
       // Outer Curb Boundary
-      ctx.strokeStyle = '#94A3B8';
+      ctx.strokeStyle = themePal ? themePal.curbA : '#94A3B8';
       ctx.lineWidth = 10;
       ctx.strokeRect(5, 5, W - 10, H - 10);
 
       // Skid Marks
       ctx.lineWidth = 3;
       for (const sk of sim.skids) {
-        ctx.strokeStyle = `rgba(15, 15, 20, ${sk.alpha})`;
+        ctx.strokeStyle =
+          cfg.trailStyle === 'neon'
+            ? `rgba(34, 211, 238, ${sk.alpha})`
+            : cfg.trailStyle === 'pastel'
+              ? `rgba(249, 168, 212, ${sk.alpha})`
+              : `rgba(15, 15, 20, ${sk.alpha})`;
         ctx.beginPath();
         ctx.moveTo(sk.x1, sk.y1);
         ctx.lineTo(sk.x2, sk.y2);
@@ -648,7 +686,7 @@ export const RetroArcadeGame: React.FC<RetroArcadeGameProps> = ({ isDark, suspen
       ctx.rotate(sim.angle);
 
       // Headlight beams
-      ctx.fillStyle = 'rgba(255, 248, 195, 0.2)';
+      ctx.fillStyle = cfg.effectColor;
       ctx.beginPath();
       ctx.moveTo(sim.car.w / 2, -sim.car.h / 2 + 4);
       ctx.lineTo(sim.car.w / 2 + 78, -28);
@@ -658,11 +696,12 @@ export const RetroArcadeGame: React.FC<RetroArcadeGameProps> = ({ isDark, suspen
       ctx.fill();
 
       // 4 Wheels (front wheels visibly turn!)
+      const wheelCol = cfg.secondaryStyle === 'gold' ? '#FACC15' : cfg.secondaryStyle === 'stealth' ? '#090D16' : '#111827';
       const drawWheel = (wx: number, wy: number, ang: number) => {
         ctx.save();
         ctx.translate(wx, wy);
         ctx.rotate(ang);
-        ctx.fillStyle = '#111827';
+        ctx.fillStyle = wheelCol;
         ctx.fillRect(-5, -2.5, 10, 5);
         ctx.restore();
       };
@@ -672,16 +711,25 @@ export const RetroArcadeGame: React.FC<RetroArcadeGameProps> = ({ isDark, suspen
       drawWheel(-sim.car.w * 0.3, sim.car.h / 2 + 1, 0);
 
       // Reflective Car Body
-      ctx.fillStyle = sim.car.color;
+      const bodyColor = cfg.primaryColor === 'default' ? sim.car.color : cfg.primaryColor;
+      ctx.fillStyle = bodyColor;
       ctx.fillRect(-sim.car.w / 2, -sim.car.h / 2, sim.car.w, sim.car.h);
       ctx.strokeStyle = '#111827';
       ctx.lineWidth = 2.5;
       ctx.strokeRect(-sim.car.w / 2, -sim.car.h / 2, sim.car.w, sim.car.h);
 
+      if (cfg.skin === 'rally') {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(-sim.car.w / 2, -3, sim.car.w, 6);
+      } else if (cfg.skin === 'checkered') {
+        ctx.fillStyle = '#FFE885';
+        ctx.fillRect(-sim.car.w / 2 + 2, -sim.car.h / 2 + 2, 8, sim.car.h - 4);
+      }
+
       // Cabin & Glossy Windshield
       ctx.fillStyle = '#0F172A';
       ctx.fillRect(-sim.car.w * 0.22, -sim.car.h * 0.36, sim.car.w * 0.5, sim.car.h * 0.72);
-      ctx.fillStyle = sim.car.accent;
+      ctx.fillStyle = cfg.skin === 'twotone' ? '#1E293B' : sim.car.accent;
       ctx.fillRect(-sim.car.w * 0.14, -sim.car.h * 0.28, sim.car.w * 0.26, sim.car.h * 0.56);
 
       // Front Headlights
@@ -754,6 +802,17 @@ export const RetroArcadeGame: React.FC<RetroArcadeGameProps> = ({ isDark, suspen
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (status === 'PLAYING') pauseGame();
+              setCustomizeOpen(true);
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-pixel bg-[#EFE7FF] hover:bg-[#FFF5C4] text-[#1D1B2A] border-2 border-[#252136] whitespace-nowrap cursor-pointer"
+          >
+            <Wand2 className="w-3 h-3" />
+            <span>CUSTOMIZE</span>
+          </button>
           {status === 'TITLE_MENU' ? (
             <button
               type="button"
@@ -821,14 +880,24 @@ export const RetroArcadeGame: React.FC<RetroArcadeGameProps> = ({ isDark, suspen
                   Precision steering &amp; reverse-camera parking across 10 realistic stages!
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => startLevel(0)}
-                className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-xl text-xs sm:text-sm font-pixel bg-[#FFE885] hover:bg-[#FFD952] text-[#1D1B2A] pixel-btn whitespace-nowrap shrink-0"
-              >
-                <Play className="w-4 h-4 fill-current" aria-hidden="true" />
-                <span>START GAME</span>
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setCustomizeOpen(true)}
+                  className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#D9C4FF] hover:bg-[#E7D8FF] text-[#1D1B2A] pixel-btn whitespace-nowrap cursor-pointer"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  <span>CUSTOMIZE</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => startLevel(0)}
+                  className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-xl text-xs sm:text-sm font-pixel bg-[#FFE885] hover:bg-[#FFD952] text-[#1D1B2A] pixel-btn whitespace-nowrap shrink-0"
+                >
+                  <Play className="w-4 h-4 fill-current" aria-hidden="true" />
+                  <span>START GAME</span>
+                </button>
+              </div>
             </div>
           </div>
         ) : status === 'GARAGE' ? (
@@ -956,62 +1025,74 @@ export const RetroArcadeGame: React.FC<RetroArcadeGameProps> = ({ isDark, suspen
               <span className="hidden sm:inline text-[11px] text-[#4A445E] dark:text-[#C9C3DC]">
                 W/S Gas/Brake · A/D Steer · Shift Gear D/R · H Horn
               </span>
-              <div className="flex items-center justify-center gap-1.5 w-full sm:w-auto">
-                <button
-                  type="button"
-                  onPointerDown={() => { keysRef.current.left = true; }}
-                  onPointerUp={() => { keysRef.current.left = false; }}
-                  onPointerLeave={() => { keysRef.current.left = false; }}
-                  className="min-w-[42px] min-h-[38px] px-2 rounded-lg font-pixel text-xs bg-[#FFFFFF] text-[#1D1B2A] border-2 border-[#252136]"
-                >
-                  ◀
-                </button>
-                <button
-                  type="button"
-                  onPointerDown={() => { keysRef.current.right = true; }}
-                  onPointerUp={() => { keysRef.current.right = false; }}
-                  onPointerLeave={() => { keysRef.current.right = false; }}
-                  className="min-w-[42px] min-h-[38px] px-2 rounded-lg font-pixel text-xs bg-[#FFFFFF] text-[#1D1B2A] border-2 border-[#252136]"
-                >
-                  ▶
-                </button>
-                <button
-                  type="button"
-                  onClick={toggleGear}
-                  className={`min-w-[44px] min-h-[38px] px-2 rounded-lg font-pixel text-xs border-2 border-[#252136] ${gear === 'R' ? 'bg-[#FFBBD9] text-[#1D1B2A]' : 'bg-[#D9C4FF] text-[#1D1B2A]'}`}
-                >
-                  {gear}
-                </button>
-                <button
-                  type="button"
-                  onPointerDown={() => { keysRef.current.brake = true; }}
-                  onPointerUp={() => { keysRef.current.brake = false; }}
-                  onPointerLeave={() => { keysRef.current.brake = false; }}
-                  className="min-w-[54px] min-h-[38px] px-2 rounded-lg font-pixel text-[10px] bg-[#FCA5A5] text-[#1D1B2A] border-2 border-[#252136]"
-                >
-                  BRAKE
-                </button>
-                <button
-                  type="button"
-                  onPointerDown={() => { keysRef.current.gas = true; }}
-                  onPointerUp={() => { keysRef.current.gas = false; }}
-                  onPointerLeave={() => { keysRef.current.gas = false; }}
-                  className="min-w-[54px] min-h-[38px] px-2 rounded-lg font-pixel text-[10px] bg-[#A6F0CC] text-[#12261D] border-2 border-[#252136]"
-                >
-                  GAS
-                </button>
-                <button
-                  type="button"
-                  onClick={honkHorn}
-                  className="min-w-[44px] min-h-[38px] px-2 rounded-lg font-pixel text-[10px] bg-[#FFE885] text-[#1D1B2A] border-2 border-[#252136]"
-                >
-                  HORN
-                </button>
-              </div>
+              {customConfig.settings.controlPref !== 'keyboard' && (
+                <div className="flex items-center justify-center gap-1.5 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    onPointerDown={() => { keysRef.current.left = true; }}
+                    onPointerUp={() => { keysRef.current.left = false; }}
+                    onPointerLeave={() => { keysRef.current.left = false; }}
+                    className="min-w-[42px] min-h-[38px] px-2 rounded-lg font-pixel text-xs bg-[#FFFFFF] text-[#1D1B2A] border-2 border-[#252136]"
+                  >
+                    ◀
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={() => { keysRef.current.right = true; }}
+                    onPointerUp={() => { keysRef.current.right = false; }}
+                    onPointerLeave={() => { keysRef.current.right = false; }}
+                    className="min-w-[42px] min-h-[38px] px-2 rounded-lg font-pixel text-xs bg-[#FFFFFF] text-[#1D1B2A] border-2 border-[#252136]"
+                  >
+                    ▶
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleGear}
+                    className={`min-w-[44px] min-h-[38px] px-2 rounded-lg font-pixel text-xs border-2 border-[#252136] ${gear === 'R' ? 'bg-[#FFBBD9] text-[#1D1B2A]' : 'bg-[#D9C4FF] text-[#1D1B2A]'}`}
+                  >
+                    {gear}
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={() => { keysRef.current.brake = true; }}
+                    onPointerUp={() => { keysRef.current.brake = false; }}
+                    onPointerLeave={() => { keysRef.current.brake = false; }}
+                    className="min-w-[54px] min-h-[38px] px-2 rounded-lg font-pixel text-[10px] bg-[#FCA5A5] text-[#1D1B2A] border-2 border-[#252136]"
+                  >
+                    BRAKE
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={() => { keysRef.current.gas = true; }}
+                    onPointerUp={() => { keysRef.current.gas = false; }}
+                    onPointerLeave={() => { keysRef.current.gas = false; }}
+                    className="min-w-[54px] min-h-[38px] px-2 rounded-lg font-pixel text-[10px] bg-[#A6F0CC] text-[#12261D] border-2 border-[#252136]"
+                  >
+                    GAS
+                  </button>
+                  <button
+                    type="button"
+                    onClick={honkHorn}
+                    className="min-w-[44px] min-h-[38px] px-2 rounded-lg font-pixel text-[10px] bg-[#FFE885] text-[#1D1B2A] border-2 border-[#252136]"
+                  >
+                    HORN
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
       </div>
+
+      <GameCustomizeModal
+        open={customizeOpen}
+        gameId="drift-park"
+        gameTitle="Drift & Park Pro"
+        initialConfig={customConfig}
+        muted={muted}
+        onApply={setCustomConfig}
+        onClose={() => setCustomizeOpen(false)}
+      />
     </div>
   );
 };

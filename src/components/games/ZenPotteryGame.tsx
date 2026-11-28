@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Flame, Lock, Palette, Pause, Play, RotateCcw, Sparkles, Trophy, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, Flame, Lock, Palette, Pause, Play, RotateCcw, Sparkles, Trophy, Volume2, VolumeX, Wand2 } from 'lucide-react';
 import type { ProjectLevel } from '../../data/portfolioData';
 import { PixelImage } from '../PixelImage';
-import { playRetroTone } from './audioFx';
+import { playRetroTone, setAudioSettings, stopAmbientMusic, syncAmbientMusic, triggerHaptic } from './audioFx';
+import { GameCustomizeModal } from './GameCustomizeModal';
+import { getThemePalette, loadGameCustomConfig, type GameCustomConfig } from './gameCustomization';
 
 type GameState = 'READY' | 'STUDIO_SHOP' | 'SCULPT' | 'FIRING' | 'PAINT' | 'SHOWCASE' | 'PAUSED';
 type ClayId = 'terracotta' | 'porcelain' | 'stoneware' | 'goldclay';
@@ -132,10 +134,14 @@ export const ZenPotteryGame: React.FC<Props> = ({
   const [kilnTemp, setKilnTemp] = useState(25);
   const [auctionCoins, setAuctionCoins] = useState(0);
   const [muted, setMuted] = useState(false);
+  const [customConfig, setCustomConfig] = useState<GameCustomConfig>(() => loadGameCustomConfig('zen-pottery'));
+  const [customizeOpen, setCustomizeOpen] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef<GameState>('READY');
   const mutedRef = useRef(false);
+  const customRef = useRef<GameCustomConfig>(customConfig);
+  const customizeOpenRef = useRef(false);
   const onProgressRef = useRef(onProgress);
   const draggingRef = useRef(false);
   const lastSoundRef = useRef(0);
@@ -156,6 +162,26 @@ export const ZenPotteryGame: React.FC<Props> = ({
   useEffect(() => {
     mutedRef.current = muted;
   }, [muted]);
+
+  useEffect(() => {
+    customRef.current = customConfig;
+    setAudioSettings(customConfig.settings.volume, customConfig.settings.sfxEnabled);
+  }, [customConfig]);
+
+  useEffect(() => {
+    customizeOpenRef.current = customizeOpen;
+  }, [customizeOpen]);
+
+  useEffect(() => {
+    const activeAudio = ['SCULPT', 'FIRING', 'PAINT'].includes(gameState);
+    syncAmbientMusic(
+      activeAudio && customConfig.settings.musicEnabled,
+      'zen-pottery',
+      customConfig.settings.volume,
+      muted
+    );
+    return () => stopAmbientMusic();
+  }, [gameState, customConfig.settings.musicEnabled, customConfig.settings.volume, muted]);
 
   useEffect(() => {
     onProgressRef.current = onProgress;
@@ -225,6 +251,7 @@ export const ZenPotteryGame: React.FC<Props> = ({
     stateRef.current = 'SHOWCASE';
     setGameState('SHOWCASE');
     playRetroTone(mutedRef.current, 659, 0.22, 'triangle', 1046);
+    triggerHaptic(customRef.current.settings.vibrationEnabled, 30);
   }, [clayId, computeMatch, templateIdx]);
 
   const togglePause = useCallback(() => {
@@ -240,6 +267,7 @@ export const ZenPotteryGame: React.FC<Props> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (customizeOpenRef.current) return;
       if (!['SCULPT', 'PAINT', 'PAUSED'].includes(stateRef.current)) return;
       const target = e.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
@@ -268,6 +296,7 @@ export const ZenPotteryGame: React.FC<Props> = ({
           stateRef.current = 'PAINT';
           setGameState('PAINT');
           playRetroTone(mutedRef.current, 587, 0.18, 'sine', 880);
+          triggerHaptic(customRef.current.settings.vibrationEnabled, 35);
           return 1050;
         }
         const nextT = t + 75;
@@ -299,21 +328,29 @@ export const ZenPotteryGame: React.FC<Props> = ({
           }
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
+          const cfg = customRef.current;
+          const themePal = getThemePalette(cfg.theme);
           const pot = potRef.current;
           if (stateRef.current !== 'PAUSED') {
-            pot.spinAngle += dt * (stateRef.current === 'SCULPT' ? 5.2 : 2.6);
+            pot.spinAngle += dt * (stateRef.current === 'SCULPT' ? 5.2 : 2.6) * cfg.settings.speedScale;
           }
 
-          // Warm Sunlit Craft Studio Backdrop
+          // Sunlit Craft Studio Backdrop (or custom theme preset)
           const wallGrad = ctx.createLinearGradient(0, 0, 0, H);
-          wallGrad.addColorStop(0, '#FEF3C7');
-          wallGrad.addColorStop(0.65, '#FDE68A');
-          wallGrad.addColorStop(1, '#F59E0B');
+          if (cfg.theme !== 'default') {
+            wallGrad.addColorStop(0, themePal.skyTop);
+            wallGrad.addColorStop(0.65, themePal.skyBot);
+            wallGrad.addColorStop(1, themePal.ground);
+          } else {
+            wallGrad.addColorStop(0, '#FEF3C7');
+            wallGrad.addColorStop(0.65, '#FDE68A');
+            wallGrad.addColorStop(1, '#F59E0B');
+          }
           ctx.fillStyle = wallGrad;
           ctx.fillRect(0, 0, W, H);
 
           // Soft Sunlit Window Shafts
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+          ctx.fillStyle = cfg.theme === 'neon-glow' || cfg.theme === 'midnight-galaxy' ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 255, 255, 0.28)';
           ctx.beginPath();
           ctx.moveTo(40, 0);
           ctx.lineTo(185, 0);
@@ -322,8 +359,18 @@ export const ZenPotteryGame: React.FC<Props> = ({
           ctx.closePath();
           ctx.fill();
 
+          // Material palette for bench & wheel
+          const benchMat =
+            cfg.skin === 'slate'
+              ? { body: '#334155', edge: '#475569', rim: '#1E293B', face: '#CBD5E1' }
+              : cfg.skin === 'pastel'
+                ? { body: '#DDD6FE', edge: '#C4B5FD', rim: '#A78BFA', face: '#FCE7F3' }
+                : cfg.skin === 'walnut'
+                  ? { body: '#451A03', edge: '#78350F', rim: '#292524', face: '#D6D3D1' }
+                  : { body: '#78350F', edge: '#92400E', rim: '#475569', face: '#94A3B8' };
+
           // Display Shelf with Previously Crafted Vessels (Top Left)
-          ctx.fillStyle = '#92400E';
+          ctx.fillStyle = benchMat.edge;
           ctx.fillRect(24, 118, 155, 10);
           save.shelf.forEach((sp, idx) => {
             const sx = 46 + idx * 36;
@@ -337,20 +384,20 @@ export const ZenPotteryGame: React.FC<Props> = ({
           });
 
           // Wooden Studio Workbench & Potter's Wheel
-          ctx.fillStyle = '#78350F';
+          ctx.fillStyle = benchMat.body;
           ctx.fillRect(0, H - 72, W, 72);
-          ctx.fillStyle = '#92400E';
+          ctx.fillStyle = benchMat.edge;
           ctx.fillRect(0, H - 72, W, 10);
 
           const cx = W / 2 + 20;
           const baseY = H - 74;
 
           // Spinning Metal/Wood Wheel Head
-          ctx.fillStyle = '#475569';
+          ctx.fillStyle = benchMat.rim;
           ctx.beginPath();
           ctx.ellipse(cx, baseY + 6, 128, 22, 0, 0, Math.PI * 2);
           ctx.fill();
-          ctx.fillStyle = '#94A3B8';
+          ctx.fillStyle = benchMat.face;
           ctx.beginPath();
           ctx.ellipse(cx, baseY, 124, 18, 0, 0, Math.PI * 2);
           ctx.fill();
@@ -364,7 +411,7 @@ export const ZenPotteryGame: React.FC<Props> = ({
           const tmpl = TEMPLATES[templateIdx] ?? TEMPLATES[0];
           const sliceH = pot.potHeight / SLICES;
           if (gameState === 'SCULPT' && tmpl.id !== 'free') {
-            ctx.strokeStyle = 'rgba(29, 27, 42, 0.36)';
+            ctx.strokeStyle = cfg.theme === 'neon-glow' || cfg.theme === 'midnight-galaxy' ? 'rgba(255, 255, 255, 0.45)' : 'rgba(29, 27, 42, 0.36)';
             ctx.setLineDash([5, 5]);
             ctx.lineWidth = 2;
             ctx.beginPath();
@@ -386,16 +433,25 @@ export const ZenPotteryGame: React.FC<Props> = ({
           // 3D-Shaded Spinning Clay / Ceramic Vessel!
           const clayCfg = CLAYS.find((c) => c.id === clayId) ?? CLAYS[0];
           const isBaked = gameState !== 'SCULPT';
+          const customClay = cfg.primaryColor !== 'default' ? cfg.primaryColor : null;
 
           for (let i = 0; i < SLICES; i++) {
             const r = pot.radii[i];
             const sy = baseY - (i + 1) * sliceH;
-            const baseCol = pot.bandColors[i] ?? (isBaked ? clayCfg.fired : clayCfg.wet);
+            const baseCol = pot.bandColors[i] ?? customClay ?? (isBaked ? clayCfg.fired : clayCfg.wet);
+            const sheenStop =
+              cfg.secondaryStyle === 'matte'
+                ? baseCol
+                : cfg.secondaryStyle === 'pearl'
+                  ? '#FFFFFF'
+                  : isBaked
+                    ? '#FEF3C7'
+                    : clayCfg.hi;
 
             const grad = ctx.createLinearGradient(cx - r, sy, cx + r, sy);
             grad.addColorStop(0, '#451A03');
             grad.addColorStop(0.28, baseCol);
-            grad.addColorStop(0.55, isBaked ? '#FFFFFF' : clayCfg.hi);
+            grad.addColorStop(0.55, sheenStop);
             grad.addColorStop(0.85, baseCol);
             grad.addColorStop(1, '#292524');
 
@@ -421,11 +477,34 @@ export const ZenPotteryGame: React.FC<Props> = ({
           ctx.beginPath();
           ctx.ellipse(cx, topY, Math.max(8, topR - 5), 8, 0, 0, Math.PI * 2);
           ctx.fill();
-          ctx.strokeStyle = clayCfg.hi;
+          ctx.strokeStyle = customClay ?? clayCfg.hi;
           ctx.lineWidth = 3;
           ctx.beginPath();
           ctx.ellipse(cx, topY, topR, 9, 0, 0, Math.PI * 2);
           ctx.stroke();
+
+          // Ambient Floating Studio Motes / Petals
+          if (cfg.trailStyle !== 'none') {
+            const fxCount = cfg.settings.fxIntensity === 'high' ? 16 : cfg.settings.fxIntensity === 'low' ? 4 : 9;
+            const tSec = now / 1000;
+            ctx.save();
+            ctx.fillStyle = cfg.effectColor;
+            for (let i = 0; i < fxCount; i++) {
+              const px = (70 + i * 58 + Math.sin(tSec * 0.8 + i) * 26) % (W - 30);
+              const py = 36 + ((tSec * 22 + i * 37) % (H - 120));
+              ctx.globalAlpha = 0.55 + Math.sin(tSec * 2 + i) * 0.25;
+              if (cfg.trailStyle === 'petals') {
+                ctx.beginPath();
+                ctx.ellipse(px, py, 4.5, 2.5, tSec + i, 0, Math.PI * 2);
+                ctx.fill();
+              } else {
+                ctx.beginPath();
+                ctx.arc(px, py, 2.6, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            }
+            ctx.restore();
+          }
 
           // Kiln Glow Overlay during FIRING
           if (gameState === 'FIRING') {
@@ -625,18 +704,26 @@ export const ZenPotteryGame: React.FC<Props> = ({
                   Drag cursor or finger gently along the spinning clay to shape &amp; glaze.
                 </p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setCustomizeOpen(true)}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#A6F0CC] hover:bg-[#8CE8BC] text-[#12261D] pixel-btn cursor-pointer"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  <span>CUSTOMIZE</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => setGameState((s) => (s === 'STUDIO_SHOP' ? 'READY' : 'STUDIO_SHOP'))}
-                  className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#D9C4FF] text-[#1D1B2A] pixel-btn"
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#D9C4FF] text-[#1D1B2A] pixel-btn cursor-pointer"
                 >
                   {gameState === 'STUDIO_SHOP' ? 'SILHOUETTES' : 'SHOP'}
                 </button>
                 <button
                   type="button"
                   onClick={startStudio}
-                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 rounded-xl text-xs sm:text-sm font-pixel bg-[#FFE885] hover:bg-[#FFD952] text-[#1D1B2A] pixel-btn whitespace-nowrap"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 rounded-xl text-xs sm:text-sm font-pixel bg-[#FFE885] hover:bg-[#FFD952] text-[#1D1B2A] pixel-btn whitespace-nowrap cursor-pointer"
                 >
                   <Play className="w-4 h-4 fill-current" />
                   <span>SPIN WHEEL</span>
@@ -656,7 +743,18 @@ export const ZenPotteryGame: React.FC<Props> = ({
               <span className="hidden sm:inline text-[#1D1B2A] dark:text-[#FFFFFF]">COINS: {save.coins}</span>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (gameState === 'SCULPT' || gameState === 'PAINT') togglePause();
+                  setCustomizeOpen(true);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-pixel bg-[#D9C4FF] text-[#1D1B2A] border-2 border-[#252136] cursor-pointer"
+              >
+                <Wand2 className="w-3 h-3" />
+                <span>CUSTOMIZE</span>
+              </button>
               <button
                 type="button"
                 onClick={togglePause}
@@ -794,6 +892,16 @@ export const ZenPotteryGame: React.FC<Props> = ({
           </div>
         </div>
       )}
+
+      <GameCustomizeModal
+        open={customizeOpen}
+        gameId="zen-pottery"
+        gameTitle="Zen Pottery & Glaze Studio"
+        initialConfig={customConfig}
+        muted={muted}
+        onApply={(next) => setCustomConfig(next)}
+        onClose={() => setCustomizeOpen(false)}
+      />
     </div>
   );
 };
