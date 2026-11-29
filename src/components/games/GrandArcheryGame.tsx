@@ -90,6 +90,7 @@ export const GrandArcheryGame: React.FC<Props> = ({
   const customizeOpenRef = useRef(false);
   const onProgressRef = useRef(onProgress);
   const keysRef = useRef({ up: false, down: false, draw: false });
+  const activePointerIdRef = useRef<number | null>(null);
   const simRef = useRef<any>(null);
 
   useEffect(() => {
@@ -453,11 +454,13 @@ export const GrandArcheryGame: React.FC<Props> = ({
       if (!ctx) return;
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      if (canvas.width !== W * dpr || canvas.height !== H * dpr) {
-        canvas.width = W * dpr;
-        canvas.height = H * dpr;
+      const targetW = Math.round(W * dpr);
+      const targetH = Math.round(H * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
       }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.setTransform(targetW / W, 0, 0, targetH / H, 0, 0);
 
       ctx.save();
       if (sim.zoomFactor > 1.01) {
@@ -665,6 +668,18 @@ export const GrandArcheryGame: React.FC<Props> = ({
       }
       ctx.restore();
 
+      if (sim.drawing) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+        ctx.fillRect(16, 16, 108, 16);
+        ctx.fillStyle = sim.drawPower > 0.75 ? '#A6F0CC' : '#FFE885';
+        ctx.fillRect(18, 18, Math.round(104 * sim.drawPower), 12);
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(16, 16, 108, 16);
+        ctx.restore();
+      }
+
       // Arrow Flight Trail
       if (sim.arrow && cfg.trailStyle !== 'none' && sim.arrowTrail.length > 1) {
         ctx.save();
@@ -761,25 +776,29 @@ export const GrandArcheryGame: React.FC<Props> = ({
     const sim = simRef.current;
     if (!sim || stateRef.current !== 'PLAYING') return;
     const rect = e.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0) return;
+    if (rect.width <= 0 || rect.height <= 0) return;
     const cx = ((e.clientX - rect.left) / rect.width) * W;
     const cy = ((e.clientY - rect.top) / rect.height) * H;
-    const ang = Math.atan2(cy - sim.bowY, Math.max(40, cx - sim.bowX));
+    // Direct forward aim when touching/dragging ahead of the bow; natural slingshot aim when pulling left
+    const ang =
+      cx < sim.bowX - 10
+        ? Math.atan2(sim.bowY - cy, Math.max(24, sim.bowX - cx))
+        : Math.atan2(cy - sim.bowY, Math.max(40, cx - sim.bowX));
     sim.aimAngle = Math.max(-0.95, Math.min(0.45, ang));
   };
 
   return (
     <div className="border-b-[2.5px] border-[#252136] dark:border-[#C4B5FD]/40 bg-[#FFF3F8] dark:bg-[#151221]">
       {gameState === 'READY' || gameState === 'ARMORY' ? (
-        <div className="relative aspect-[16/10] w-full overflow-hidden">
+        <div className="relative min-h-[360px] sm:min-h-[395px] sm:aspect-[16/10] w-full overflow-hidden flex flex-col">
           <PixelImage
             src={project.thumbnail}
             alt={project.title}
             title={project.title}
             tone={project.tone}
-            className="w-full h-full object-cover"
+            className="absolute inset-0 w-full h-full object-cover"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#13111C]/96 via-[#13111C]/68 to-[#13111C]/26 flex flex-col justify-between p-4 sm:p-6">
+          <div className="relative flex-1 bg-gradient-to-t from-[#13111C]/96 via-[#13111C]/72 to-[#13111C]/30 flex flex-col justify-between gap-3 p-3.5 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 font-pixel text-[11px] px-2.5 py-1 rounded-md bg-[#1D1B2A]/90 text-[#A6F0CC] border border-[#A6F0CC]/50">
                 <Crosshair className="w-3.5 h-3.5" />
@@ -884,8 +903,8 @@ export const GrandArcheryGame: React.FC<Props> = ({
         </div>
       ) : (
         <div className="flex flex-col">
-          <div className="px-4 py-2 bg-[#FFE4F0] dark:bg-[#281822] border-b-2 border-[#252136]/25 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-3 font-pixel text-xs">
+          <div className="px-3 sm:px-4 py-2 bg-[#FFE4F0] dark:bg-[#281822] border-b-2 border-[#252136]/25 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3 font-pixel text-[11px] sm:text-xs">
               <span className="text-[#126E47] dark:text-[#9CF3C8]">RD {round}/5</span>
               <span className="text-[#5B35B5] dark:text-[#D5C2FF]">YOU {playerWins}-{aiWins} AI</span>
               <span className="text-[#1D1B2A] dark:text-[#FFE885]">PTS:{score}</span>
@@ -895,14 +914,14 @@ export const GrandArcheryGame: React.FC<Props> = ({
               {combo > 1 && <span className="text-[#DB2777]">{combo}x</span>}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() => {
                   if (gameState === 'PLAYING') togglePause();
                   setCustomizeOpen(true);
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-pixel bg-[#D9C4FF] text-[#1D1B2A] border-2 border-[#252136] cursor-pointer"
+                className="inline-flex items-center gap-1 min-h-[34px] sm:min-h-[30px] px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-pixel bg-[#D9C4FF] text-[#1D1B2A] border-2 border-[#252136] cursor-pointer touch-manipulation"
               >
                 <Wand2 className="w-3 h-3" />
                 <span>CUSTOMIZE</span>
@@ -911,7 +930,7 @@ export const GrandArcheryGame: React.FC<Props> = ({
                 type="button"
                 onClick={togglePause}
                 disabled={gameState === 'WON' || gameState === 'GAME_OVER'}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-pixel bg-[#FFFFFF] text-[#1D1B2A] border-2 border-[#252136] disabled:opacity-50"
+                className="inline-flex items-center gap-1 min-h-[34px] sm:min-h-[30px] px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-pixel bg-[#FFFFFF] text-[#1D1B2A] border-2 border-[#252136] disabled:opacity-50 touch-manipulation"
               >
                 {gameState === 'PAUSED' ? <Play className="w-3 h-3 fill-current" /> : <Pause className="w-3 h-3" />}
                 <span>{gameState === 'PAUSED' ? 'RESUME' : 'PAUSE'}</span>
@@ -919,7 +938,7 @@ export const GrandArcheryGame: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={startMatch}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-pixel bg-[#A6F0CC] text-[#12261D] border-2 border-[#252136]"
+                className="inline-flex items-center gap-1 min-h-[34px] sm:min-h-[30px] px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-pixel bg-[#A6F0CC] text-[#12261D] border-2 border-[#252136] touch-manipulation"
               >
                 <RotateCcw className="w-3 h-3" />
                 <span>RESTART</span>
@@ -928,40 +947,71 @@ export const GrandArcheryGame: React.FC<Props> = ({
                 type="button"
                 onClick={() => setMuted((m) => !m)}
                 aria-label="Toggle sound"
-                className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-[#FFFFFF] text-[#1D1B2A] border-2 border-[#252136]"
+                className="inline-flex items-center justify-center w-8 h-[34px] sm:w-7 sm:h-[30px] rounded-md bg-[#FFFFFF] text-[#1D1B2A] border-2 border-[#252136] touch-manipulation"
               >
                 {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
               </button>
             </div>
           </div>
 
-          <div className="relative aspect-[32/19] w-full select-none touch-none">
-            <canvas
-              ref={canvasRef}
-              onPointerDown={(e) => {
-                if (gameState !== 'PLAYING') return;
-                aimWithPointer(e);
-                const sim = simRef.current;
-                if (sim && !sim.arrow && sim.roundCooldown <= 0) sim.drawing = true;
-              }}
-              onPointerMove={(e) => {
-                if (simRef.current?.drawing) aimWithPointer(e);
-              }}
-              onPointerUp={releaseArrow}
-              onPointerLeave={() => {
-                if (simRef.current?.drawing) releaseArrow();
-              }}
-              className="w-full h-full block cursor-crosshair"
-            />
+          <div className="relative w-full bg-[#0F172A] flex items-center justify-center select-none touch-none">
+            <div className="w-full max-w-[min(100%,calc(56dvh*32/19))] aspect-[32/19]">
+              <canvas
+                ref={canvasRef}
+                onContextMenu={(e) => e.preventDefault()}
+                style={{ WebkitTouchCallout: 'none' }}
+                onPointerDown={(e) => {
+                  if (gameState !== 'PLAYING') return;
+                  e.preventDefault();
+                  activePointerIdRef.current = e.pointerId;
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // Ignore capture errors on synthetic events
+                  }
+                  aimWithPointer(e);
+                  const sim = simRef.current;
+                  if (sim && !sim.arrow && sim.roundCooldown <= 0) sim.drawing = true;
+                }}
+                onPointerMove={(e) => {
+                  if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
+                  if (simRef.current?.drawing) aimWithPointer(e);
+                }}
+                onPointerUp={(e) => {
+                  if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
+                  activePointerIdRef.current = null;
+                  try {
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
+                  } catch {
+                    // Ignore capture errors
+                  }
+                  releaseArrow();
+                }}
+                onPointerCancel={(e) => {
+                  activePointerIdRef.current = null;
+                  try {
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
+                  } catch {
+                    // Ignore capture errors
+                  }
+                  if (simRef.current?.drawing) releaseArrow();
+                }}
+                className="w-full h-full block cursor-crosshair touch-none select-none"
+              />
+            </div>
 
             {gameState === 'PAUSED' && (
-              <div className="absolute inset-0 bg-[#13111C]/78 flex flex-col items-center justify-center gap-4">
-                <p className="font-pixel text-xl text-[#FFE885]">MATCH PAUSED</p>
-                <div className="flex gap-3">
-                  <button type="button" onClick={togglePause} className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#A6F0CC] text-[#12261D] pixel-btn">
+              <div className="absolute inset-0 bg-[#13111C]/78 overflow-y-auto flex flex-col items-center justify-center gap-3 p-4 text-center">
+                <p className="font-pixel text-lg sm:text-xl text-[#FFE885]">MATCH PAUSED</p>
+                <div className="flex flex-wrap justify-center gap-3">
+                  <button type="button" onClick={togglePause} className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#A6F0CC] text-[#12261D] pixel-btn touch-manipulation">
                     RESUME
                   </button>
-                  <button type="button" onClick={startMatch} className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#FFFFFF] text-[#1D1B2A] pixel-btn">
+                  <button type="button" onClick={startMatch} className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#FFFFFF] text-[#1D1B2A] pixel-btn touch-manipulation">
                     RESTART
                   </button>
                 </div>
@@ -969,22 +1019,22 @@ export const GrandArcheryGame: React.FC<Props> = ({
             )}
 
             {(gameState === 'WON' || gameState === 'GAME_OVER') && (
-              <div className="absolute inset-0 bg-[#13111C]/88 flex flex-col items-center justify-center gap-3 p-6 text-center">
-                <p className={`font-pixel text-xl sm:text-2xl ${gameState === 'WON' ? 'text-[#A6F0CC]' : 'text-[#FFBBD9]'}`}>
+              <div className="absolute inset-0 bg-[#13111C]/88 overflow-y-auto flex flex-col items-center justify-center gap-2 sm:gap-3 p-3 sm:p-6 text-center">
+                <p className={`font-pixel text-base sm:text-2xl ${gameState === 'WON' ? 'text-[#A6F0CC]' : 'text-[#FFBBD9]'}`}>
                   {gameState === 'WON' ? 'TOURNAMENT CHAMPION!' : 'RIVAL WON THE MATCH'}
                 </p>
-                <p className="font-pixel text-sm text-[#FFE885]">
+                <p className="font-pixel text-xs sm:text-sm text-[#FFE885]">
                   FINAL: {playerWins}-{aiWins} · SCORE: {score}
                 </p>
-                <div className="flex flex-wrap justify-center gap-3 pt-1">
-                  <button type="button" onClick={startMatch} className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2 rounded-xl text-xs font-pixel bg-[#FFE885] text-[#1D1B2A] pixel-btn">
+                <div className="flex flex-wrap justify-center gap-2 sm:gap-3 pt-1">
+                  <button type="button" onClick={startMatch} className="inline-flex items-center gap-2 min-h-[42px] sm:min-h-[44px] px-4 sm:px-5 py-2 rounded-xl text-xs font-pixel bg-[#FFE885] text-[#1D1B2A] pixel-btn touch-manipulation">
                     <RotateCcw className="w-4 h-4" />
                     <span>REMATCH</span>
                   </button>
-                  <button type="button" onClick={() => setGameState('ARMORY')} className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#D9C4FF] text-[#1D1B2A] pixel-btn">
+                  <button type="button" onClick={() => setGameState('ARMORY')} className="min-h-[42px] sm:min-h-[44px] px-3.5 sm:px-4 py-2 rounded-xl text-xs font-pixel bg-[#D9C4FF] text-[#1D1B2A] pixel-btn touch-manipulation">
                     BOW SHOP
                   </button>
-                  <button type="button" onClick={onBackToPortfolio} className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#FFFFFF] text-[#1D1B2A] pixel-btn">
+                  <button type="button" onClick={onBackToPortfolio} className="inline-flex items-center gap-2 min-h-[42px] sm:min-h-[44px] px-3.5 sm:px-4 py-2 rounded-xl text-xs font-pixel bg-[#FFFFFF] text-[#1D1B2A] pixel-btn touch-manipulation">
                     <ArrowLeft className="w-4 h-4" />
                     <span>BACK TO PORTFOLIO</span>
                   </button>
@@ -993,39 +1043,55 @@ export const GrandArcheryGame: React.FC<Props> = ({
             )}
           </div>
 
-          <div className="px-4 py-2.5 bg-[#FFFFFF] dark:bg-[#1D192B] border-t-2 border-[#252136]/20 flex items-center justify-between gap-2">
+          <div className="px-3 sm:px-4 py-2.5 bg-[#FFFFFF] dark:bg-[#1D192B] border-t-2 border-[#252136]/20 flex flex-wrap items-center justify-between gap-2">
             <span className="hidden sm:inline text-xs text-[#4A445E] dark:text-[#C9C3DC]">
               Hold &amp; Drag Canvas (or Up/Down + Hold Space) to Draw &amp; Shoot
             </span>
             {customConfig.settings.controlPref !== 'keyboard' && (
-              <div className="flex items-center gap-2 ml-auto">
+              <div className="grid grid-cols-3 sm:flex items-center gap-2 w-full sm:w-auto sm:ml-auto">
                 <button
                   type="button"
-                  onPointerDown={() => { keysRef.current.up = true; }}
+                  onContextMenu={(e) => e.preventDefault()}
+                  style={{ WebkitTouchCallout: 'none' }}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+                    keysRef.current.up = true;
+                  }}
                   onPointerUp={() => { keysRef.current.up = false; }}
-                  onPointerLeave={() => { keysRef.current.up = false; }}
-                  className="min-w-[42px] min-h-[36px] rounded-lg font-pixel text-xs bg-[#EFE7FF] text-[#1D1B2A] border-2 border-[#252136]"
+                  onPointerCancel={() => { keysRef.current.up = false; }}
+                  className="min-w-[54px] min-h-[46px] sm:min-h-[40px] px-2 rounded-lg font-pixel text-xs bg-[#EFE7FF] active:bg-[#D9C4FF] text-[#1D1B2A] border-2 border-[#252136] touch-none select-none"
                 >
                   AIM ▲
                 </button>
                 <button
                   type="button"
-                  onPointerDown={() => { keysRef.current.down = true; }}
+                  onContextMenu={(e) => e.preventDefault()}
+                  style={{ WebkitTouchCallout: 'none' }}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+                    keysRef.current.down = true;
+                  }}
                   onPointerUp={() => { keysRef.current.down = false; }}
-                  onPointerLeave={() => { keysRef.current.down = false; }}
-                  className="min-w-[42px] min-h-[36px] rounded-lg font-pixel text-xs bg-[#EFE7FF] text-[#1D1B2A] border-2 border-[#252136]"
+                  onPointerCancel={() => { keysRef.current.down = false; }}
+                  className="min-w-[54px] min-h-[46px] sm:min-h-[40px] px-2 rounded-lg font-pixel text-xs bg-[#EFE7FF] active:bg-[#D9C4FF] text-[#1D1B2A] border-2 border-[#252136] touch-none select-none"
                 >
                   AIM ▼
                 </button>
                 <button
                   type="button"
-                  onPointerDown={() => {
+                  onContextMenu={(e) => e.preventDefault()}
+                  style={{ WebkitTouchCallout: 'none' }}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
                     const sim = simRef.current;
                     if (sim && !sim.arrow && sim.roundCooldown <= 0) sim.drawing = true;
                   }}
                   onPointerUp={releaseArrow}
-                  onPointerLeave={releaseArrow}
-                  className="min-w-[92px] min-h-[36px] px-3 rounded-lg font-pixel text-[11px] bg-[#FFE885] text-[#1D1B2A] border-2 border-[#252136]"
+                  onPointerCancel={releaseArrow}
+                  className="min-w-[104px] min-h-[46px] sm:min-h-[40px] px-3 rounded-lg font-pixel text-[11px] bg-[#FFE885] active:bg-[#FFD952] text-[#1D1B2A] border-2 border-[#252136] touch-none select-none"
                 >
                   HOLD &amp; SHOOT
                 </button>

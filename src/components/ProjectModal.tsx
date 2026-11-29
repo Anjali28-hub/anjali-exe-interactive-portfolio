@@ -45,19 +45,19 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="project-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-[#13111C]/75 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-6 bg-[#13111C]/75 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
-        className="pixel-card rounded-2xl bg-[#FDFBF7] dark:bg-[#1D192B] w-full max-w-3xl max-h-[90vh] overflow-y-auto flex flex-col"
+        className="pixel-card rounded-2xl bg-[#FDFBF7] dark:bg-[#1D192B] w-full max-w-3xl max-h-[94dvh] overflow-y-auto overscroll-contain flex flex-col"
         onClick={(event) => event.stopPropagation()}
       >
         {/* Retro Window Top Bar */}
         <div
-          className={`sticky top-0 z-10 px-5 py-3.5 border-b-[2.5px] border-[#252136] dark:border-[#C4B5FD]/60 flex items-center justify-between gap-4 ${theme.surface}`}
+          className={`sticky top-0 z-10 px-3.5 py-2.5 sm:px-5 sm:py-3.5 border-b-[2.5px] border-[#252136] dark:border-[#C4B5FD]/60 flex items-center justify-between gap-3 ${theme.surface}`}
         >
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="font-pixel text-xs font-bold text-[#1D1B2A] dark:text-[#F4F1FA] whitespace-nowrap">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            <span className="font-pixel text-[11px] sm:text-xs font-bold text-[#1D1B2A] dark:text-[#F4F1FA] whitespace-nowrap">
               {project.levelNumber.toUpperCase()}
             </span>
             <span className="text-[#6F6887] dark:text-[#A59EC0]" aria-hidden="true">
@@ -72,7 +72,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close project level"
-            className="inline-flex items-center justify-center w-10 h-10 rounded-lg bg-[#FFFFFF] dark:bg-[#2E2647] text-[#1D1B2A] dark:text-[#F4F1FA] pixel-btn shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D3FD8]"
+            className="inline-flex items-center justify-center w-10 h-10 rounded-lg bg-[#FFFFFF] dark:bg-[#2E2647] text-[#1D1B2A] dark:text-[#F4F1FA] pixel-btn shrink-0 touch-manipulation focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D3FD8]"
           >
             <X className="w-4 h-4" />
           </button>

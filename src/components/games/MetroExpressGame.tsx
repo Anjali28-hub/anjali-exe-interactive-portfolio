@@ -92,6 +92,8 @@ export const MetroExpressGame: React.FC<Props> = ({
   const customizeOpenRef = useRef(false);
   const onProgressRef = useRef(onProgress);
   const simRef = useRef<any>(null);
+  const holdActionRef = useRef<'throttle' | 'brake' | null>(null);
+  const swipeStartRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
 
   useEffect(() => {
     stateRef.current = gameState;
@@ -279,6 +281,13 @@ export const MetroExpressGame: React.FC<Props> = ({
     const update = (dt: number) => {
       const sim = simRef.current;
       if (!sim) return;
+      if (holdActionRef.current === 'throttle') {
+        sim.throttle = Math.min(100, sim.throttle + 85 * dt);
+        sim.brake = 0;
+      } else if (holdActionRef.current === 'brake') {
+        sim.brake = Math.min(100, sim.brake + 105 * dt);
+        sim.throttle = 0;
+      }
       const cfg = customRef.current;
       const paceScale = cfg.settings.speedScale;
       const diff = cfg.settings.difficulty;
@@ -402,10 +411,14 @@ export const MetroExpressGame: React.FC<Props> = ({
       }
 
       hudAcc += dt;
-      if (hudAcc >= 0.1) {
+      if (hudAcc >= 0.08) {
         hudAcc = 0;
         setSpeed(Math.round(sim.speed));
         setDistLeft(Math.max(0, Math.round(sim.route.dist - sim.pos)));
+        if (holdActionRef.current !== null) {
+          setThrottle(Math.round(sim.throttle));
+          setBrake(Math.round(sim.brake));
+        }
       }
     };
 
@@ -417,11 +430,13 @@ export const MetroExpressGame: React.FC<Props> = ({
       if (!ctx) return;
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      if (canvas.width !== W * dpr || canvas.height !== H * dpr) {
-        canvas.width = W * dpr;
-        canvas.height = H * dpr;
+      const targetW = Math.round(W * dpr);
+      const targetH = Math.round(H * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
       }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.setTransform(targetW / W, 0, 0, targetH / H, 0, 0);
 
       const cfg = customRef.current;
       const themePal = getThemePalette(cfg.theme);
@@ -672,18 +687,52 @@ export const MetroExpressGame: React.FC<Props> = ({
     playRetroTone(muted, 784, 0.14, 'square', 1174);
   };
 
+  const handleHoldStart = (action: 'throttle' | 'brake', e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic events
+    }
+    holdActionRef.current = action;
+    const sim = simRef.current;
+    if (sim && stateRef.current === 'PLAYING') {
+      if (action === 'throttle') {
+        sim.throttle = Math.min(100, Math.max(20, sim.throttle + 12));
+        sim.brake = 0;
+      } else {
+        sim.brake = Math.min(100, Math.max(25, sim.brake + 18));
+        sim.throttle = 0;
+        playNoiseBurst(mutedRef.current, 0.08, 0.03);
+      }
+      setThrottle(Math.round(sim.throttle));
+      setBrake(Math.round(sim.brake));
+    }
+  };
+
+  const handleHoldEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
+    holdActionRef.current = null;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore synthetic events
+    }
+  };
+
   return (
     <div className="border-b-[2.5px] border-[#252136] dark:border-[#C4B5FD]/40 bg-[#FFF5EE] dark:bg-[#151221]">
       {gameState === 'READY' || gameState === 'YARD' ? (
-        <div className="relative aspect-[16/10] w-full overflow-hidden">
+        <div className="relative min-h-[360px] sm:min-h-[395px] sm:aspect-[16/10] w-full overflow-hidden flex flex-col">
           <PixelImage
             src={project.thumbnail}
             alt={project.title}
             title={project.title}
             tone={project.tone}
-            className="w-full h-full object-cover"
+            className="absolute inset-0 w-full h-full object-cover"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#13111C]/96 via-[#13111C]/68 to-[#13111C]/26 flex flex-col justify-between p-4 sm:p-6">
+          <div className="relative flex-1 bg-gradient-to-t from-[#13111C]/96 via-[#13111C]/68 to-[#13111C]/26 flex flex-col justify-between gap-3 p-3.5 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 font-pixel text-[11px] px-2.5 py-1 rounded-md bg-[#1D1B2A]/90 text-[#FFC5A1] border border-[#FFC5A1]/50">
                 <TrainFront className="w-3.5 h-3.5" />
@@ -710,7 +759,7 @@ export const MetroExpressGame: React.FC<Props> = ({
                         type="button"
                         disabled={!owned && !canUnlock}
                         onClick={() => unlockTrain(t.id, t.cost)}
-                        className={`p-2.5 rounded-lg text-left border text-[10px] font-pixel ${
+                        className={`min-h-[48px] p-2.5 rounded-lg text-left border text-[10px] font-pixel touch-manipulation ${
                           trainId === t.id
                             ? 'bg-[#FFE885] text-[#1D1B2A] border-white'
                             : owned
@@ -739,7 +788,7 @@ export const MetroExpressGame: React.FC<Props> = ({
                       key={r.id}
                       type="button"
                       onClick={() => setRouteIdx(idx)}
-                      className={`px-2.5 py-1.5 rounded-lg text-[10px] font-pixel border ${
+                      className={`min-h-[34px] px-2.5 py-1.5 rounded-lg text-[10px] font-pixel border touch-manipulation ${
                         routeIdx === idx
                           ? 'bg-[#FFE885] text-[#1D1B2A] border-white'
                           : 'bg-[#2E2647] text-white border-white/25'
@@ -758,14 +807,14 @@ export const MetroExpressGame: React.FC<Props> = ({
                   Control throttle &amp; air-brakes, obey railway signals &amp; align at station platforms!
                 </p>
                 <p className="text-[11px] text-white/80">
-                  W/S Throttle &amp; Brake · Space/H Horn · D Doors
+                  Touch Throttle/Brake or swipe track · Tap track/Horn · Open Doors at stop
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setCustomizeOpen(true)}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#A6F0CC] hover:bg-[#8CE8BC] text-[#12261D] pixel-btn cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#A6F0CC] hover:bg-[#8CE8BC] text-[#12261D] pixel-btn touch-manipulation cursor-pointer"
                 >
                   <Wand2 className="w-3.5 h-3.5" />
                   <span>CUSTOMIZE</span>
@@ -773,14 +822,14 @@ export const MetroExpressGame: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setGameState((s) => (s === 'YARD' ? 'READY' : 'YARD'))}
-                  className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#D9C4FF] text-[#1D1B2A] pixel-btn cursor-pointer"
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#D9C4FF] text-[#1D1B2A] pixel-btn touch-manipulation cursor-pointer"
                 >
                   {gameState === 'YARD' ? 'ROUTES' : 'TRAINS'}
                 </button>
                 <button
                   type="button"
                   onClick={startRoute}
-                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 rounded-xl text-xs sm:text-sm font-pixel bg-[#FFE885] hover:bg-[#FFD952] text-[#1D1B2A] pixel-btn whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 rounded-xl text-xs sm:text-sm font-pixel bg-[#FFE885] hover:bg-[#FFD952] text-[#1D1B2A] pixel-btn whitespace-nowrap touch-manipulation cursor-pointer"
                 >
                   <Play className="w-4 h-4 fill-current" />
                   <span>DEPART!</span>
@@ -791,22 +840,22 @@ export const MetroExpressGame: React.FC<Props> = ({
         </div>
       ) : (
         <div className="flex flex-col">
-          <div className="px-4 py-2 bg-[#FFE8D9] dark:bg-[#291C14] border-b-2 border-[#252136]/25 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-3 font-pixel text-xs">
+          <div className="px-3 sm:px-4 py-2 bg-[#FFE8D9] dark:bg-[#291C14] border-b-2 border-[#252136]/25 flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3 font-pixel text-[10px] sm:text-xs">
               <span className="text-[#1D1B2A] dark:text-[#FFE885]">{speed} KM/H</span>
               <span className="text-[#9F3F14] dark:text-[#FFCBA8]">DIST:{distLeft}m</span>
               <span className="text-[#126E47] dark:text-[#9CF3C8]">SAT:{satisfaction}%</span>
-              {boardingPct > 0 && <span className="text-[#5B35B5]">BOARDING {boardingPct}%</span>}
+              {boardingPct > 0 && <span className="text-[#5B35B5]">BOARD {boardingPct}%</span>}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() => {
                   if (gameState === 'PLAYING') togglePause();
                   setCustomizeOpen(true);
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-pixel bg-[#D9C4FF] text-[#1D1B2A] border-2 border-[#252136] cursor-pointer"
+                className="inline-flex items-center gap-1 min-h-[34px] sm:min-h-[30px] px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-pixel bg-[#D9C4FF] text-[#1D1B2A] border-2 border-[#252136] touch-manipulation cursor-pointer"
               >
                 <Wand2 className="w-3 h-3" />
                 <span>CUSTOMIZE</span>
@@ -815,7 +864,7 @@ export const MetroExpressGame: React.FC<Props> = ({
                 type="button"
                 onClick={togglePause}
                 disabled={gameState === 'WON' || gameState === 'GAME_OVER'}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-pixel bg-[#FFFFFF] text-[#1D1B2A] border-2 border-[#252136] disabled:opacity-50"
+                className="inline-flex items-center gap-1 min-h-[34px] sm:min-h-[30px] px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-pixel bg-[#FFFFFF] text-[#1D1B2A] border-2 border-[#252136] disabled:opacity-50 touch-manipulation cursor-pointer"
               >
                 {gameState === 'PAUSED' ? <Play className="w-3 h-3 fill-current" /> : <Pause className="w-3 h-3" />}
                 <span>{gameState === 'PAUSED' ? 'RESUME' : 'PAUSE'}</span>
@@ -823,7 +872,7 @@ export const MetroExpressGame: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={startRoute}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-pixel bg-[#A6F0CC] text-[#12261D] border-2 border-[#252136]"
+                className="inline-flex items-center gap-1 min-h-[34px] sm:min-h-[30px] px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-pixel bg-[#A6F0CC] text-[#12261D] border-2 border-[#252136] touch-manipulation cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" />
                 <span>RESTART</span>
@@ -832,67 +881,133 @@ export const MetroExpressGame: React.FC<Props> = ({
                 type="button"
                 onClick={() => setMuted((m) => !m)}
                 aria-label="Toggle sound"
-                className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-[#FFFFFF] text-[#1D1B2A] border-2 border-[#252136]"
+                className="inline-flex items-center justify-center w-8 h-8 sm:w-7 sm:h-7 rounded-md bg-[#FFFFFF] text-[#1D1B2A] border-2 border-[#252136] touch-manipulation cursor-pointer"
               >
                 {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
               </button>
             </div>
           </div>
 
-          <div className="relative aspect-[32/19] w-full select-none touch-none">
-            <canvas ref={canvasRef} className="w-full h-full block" />
+          <div className="relative w-full bg-[#0F172A] flex items-center justify-center">
+            <div
+              className="relative w-full max-w-[min(100%,calc(52dvh*32/19))] aspect-[32/19] select-none touch-none"
+              style={{ WebkitTouchCallout: 'none' }}
+              onContextMenu={(e) => e.preventDefault()}
+            >
+              <canvas
+                ref={canvasRef}
+                onPointerDown={(e) => {
+                  if (gameState !== 'PLAYING') return;
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // Ignore synthetic events
+                  }
+                  swipeStartRef.current = { x: e.clientX, y: e.clientY, moved: false };
+                }}
+                onPointerMove={(e) => {
+                  const swipe = swipeStartRef.current;
+                  const sim = simRef.current;
+                  if (!swipe || !sim || gameState !== 'PLAYING') return;
+                  const dx = e.clientX - swipe.x;
+                  if (Math.abs(dx) > 22) {
+                    swipe.moved = true;
+                    swipe.x = e.clientX;
+                    if (dx > 0) {
+                      sim.throttle = Math.min(100, sim.throttle + 18);
+                      sim.brake = 0;
+                    } else {
+                      sim.brake = Math.min(100, sim.brake + 22);
+                      sim.throttle = 0;
+                    }
+                    setThrottle(Math.round(sim.throttle));
+                    setBrake(Math.round(sim.brake));
+                  }
+                }}
+                onPointerUp={(e) => {
+                  const swipe = swipeStartRef.current;
+                  swipeStartRef.current = null;
+                  try {
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
+                  } catch {
+                    // Ignore synthetic events
+                  }
+                  if (swipe && !swipe.moved && gameState === 'PLAYING') {
+                    blowHorn();
+                  }
+                }}
+                onPointerCancel={() => {
+                  swipeStartRef.current = null;
+                }}
+                className="w-full h-full block touch-none select-none"
+                style={{ WebkitTouchCallout: 'none' }}
+              />
 
-            {gameState === 'PAUSED' && (
-              <div className="absolute inset-0 bg-[#13111C]/78 flex flex-col items-center justify-center gap-4">
-                <p className="font-pixel text-xl text-[#FFE885]">ROUTE PAUSED</p>
-                <div className="flex gap-3">
-                  <button type="button" onClick={togglePause} className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#A6F0CC] text-[#12261D] pixel-btn">
-                    RESUME
-                  </button>
-                  <button type="button" onClick={startRoute} className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#FFFFFF] text-[#1D1B2A] pixel-btn">
-                    RESTART
-                  </button>
+              {gameState === 'PAUSED' && (
+                <div className="absolute inset-0 bg-[#13111C]/78 flex flex-col items-center justify-center gap-3 p-4 text-center overflow-y-auto">
+                  <p className="font-pixel text-base sm:text-xl text-[#FFE885]">ROUTE PAUSED</p>
+                  <div className="flex flex-wrap justify-center gap-2.5 sm:gap-3">
+                    <button type="button" onClick={togglePause} className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#A6F0CC] text-[#12261D] pixel-btn touch-manipulation">
+                      RESUME
+                    </button>
+                    <button type="button" onClick={startRoute} className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#FFFFFF] text-[#1D1B2A] pixel-btn touch-manipulation">
+                      RESTART
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {(gameState === 'WON' || gameState === 'GAME_OVER') && (
-              <div className="absolute inset-0 bg-[#13111C]/88 flex flex-col items-center justify-center gap-3 p-6 text-center">
-                <p className={`font-pixel text-xl sm:text-2xl ${gameState === 'WON' ? 'text-[#A6F0CC]' : 'text-[#FFBBD9]'}`}>
-                  {gameState === 'WON' ? 'ARRIVED ON SCHEDULE!' : 'SERVICE INTERRUPTED'}
-                </p>
-                <p className="font-pixel text-sm text-[#FFE885]">
-                  SCORE: {score} · SATISFACTION: {satisfaction}%
-                </p>
-                <div className="flex flex-wrap justify-center gap-3 pt-1">
-                  <button type="button" onClick={startRoute} className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2 rounded-xl text-xs font-pixel bg-[#FFE885] text-[#1D1B2A] pixel-btn">
-                    <RotateCcw className="w-4 h-4" />
-                    <span>DRIVE AGAIN</span>
-                  </button>
-                  <button type="button" onClick={() => setGameState('YARD')} className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#D9C4FF] text-[#1D1B2A] pixel-btn">
-                    TRAIN DEPOT
-                  </button>
-                  <button type="button" onClick={onBackToPortfolio} className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#FFFFFF] text-[#1D1B2A] pixel-btn">
-                    <ArrowLeft className="w-4 h-4" />
-                    <span>BACK TO PORTFOLIO</span>
-                  </button>
+              {(gameState === 'WON' || gameState === 'GAME_OVER') && (
+                <div className="absolute inset-0 bg-[#13111C]/88 flex flex-col items-center justify-center gap-2 sm:gap-3 p-3 sm:p-6 text-center overflow-y-auto">
+                  <p className={`font-pixel text-base sm:text-2xl ${gameState === 'WON' ? 'text-[#A6F0CC]' : 'text-[#FFBBD9]'}`}>
+                    {gameState === 'WON' ? 'ARRIVED ON SCHEDULE!' : 'SERVICE INTERRUPTED'}
+                  </p>
+                  <p className="font-pixel text-xs sm:text-sm text-[#FFE885]">
+                    SCORE: {score} · SATISFACTION: {satisfaction}%
+                  </p>
+                  <div className="flex flex-wrap justify-center gap-2 sm:gap-3 pt-1">
+                    <button type="button" onClick={startRoute} className="inline-flex items-center gap-2 min-h-[42px] sm:min-h-[44px] px-4 sm:px-5 py-2 rounded-xl text-[11px] sm:text-xs font-pixel bg-[#FFE885] text-[#1D1B2A] pixel-btn touch-manipulation">
+                      <RotateCcw className="w-4 h-4" />
+                      <span>DRIVE AGAIN</span>
+                    </button>
+                    <button type="button" onClick={() => setGameState('YARD')} className="min-h-[42px] sm:min-h-[44px] px-3.5 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-pixel bg-[#D9C4FF] text-[#1D1B2A] pixel-btn touch-manipulation">
+                      TRAIN DEPOT
+                    </button>
+                    <button type="button" onClick={onBackToPortfolio} className="inline-flex items-center gap-2 min-h-[42px] sm:min-h-[44px] px-3.5 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-pixel bg-[#FFFFFF] text-[#1D1B2A] pixel-btn touch-manipulation">
+                      <ArrowLeft className="w-4 h-4" />
+                      <span>BACK TO PORTFOLIO</span>
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
-          {/* Realistic Cockpit Controls Bar: Throttle Slider, Air-Brake Slider, Horn & Doors */}
-          <div className="px-3 py-2.5 bg-[#FFFFFF] dark:bg-[#1D192B] border-t-2 border-[#252136]/20 flex flex-wrap items-center justify-between gap-3">
+          {/* Realistic Cockpit Controls Bar: Touch Throttle/Brake Hold + Sliders + Horn & Doors */}
+          <div className="px-2.5 sm:px-3 py-2.5 bg-[#FFFFFF] dark:bg-[#1D192B] border-t-2 border-[#252136]/20 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5">
             {customConfig.settings.controlPref === 'keyboard' ? (
               <span className="text-xs text-[#4A445E] dark:text-[#C9C3DC]">
                 Keyboard Controls: W/↑ Throttle · S/↓ Brake · Space/H Horn · D Doors
               </span>
             ) : (
               <>
-                <div className="flex flex-wrap items-center gap-3">
-                  <label className="flex items-center gap-1.5 text-[10px] font-pixel text-[#126E47] dark:text-[#9CF3C8]">
-                    <span>THROTTLE</span>
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 sm:gap-3">
+                  <div className="flex flex-col gap-1">
+                    <button
+                      type="button"
+                      onPointerDown={(e) => handleHoldStart('throttle', e)}
+                      onPointerUp={handleHoldEnd}
+                      onPointerCancel={handleHoldEnd}
+                      onContextMenu={(e) => e.preventDefault()}
+                      style={{ WebkitTouchCallout: 'none' }}
+                      className="min-h-[42px] px-3 rounded-lg font-pixel text-[10px] bg-[#A6F0CC] active:bg-[#7DE4B4] text-[#12261D] border-2 border-[#252136] touch-none select-none cursor-pointer"
+                    >
+                      GAS ▲ ({throttle}%)
+                    </button>
                     <input
+                      aria-label="Throttle level"
                       type="range"
                       min={0}
                       max={100}
@@ -906,12 +1021,23 @@ export const MetroExpressGame: React.FC<Props> = ({
                           if (v > 0) simRef.current.brake = 0;
                         }
                       }}
-                      className="w-20 accent-[#22C55E]"
+                      className="w-full sm:w-28 h-6 touch-none accent-[#22C55E] cursor-pointer"
                     />
-                  </label>
-                  <label className="flex items-center gap-1.5 text-[10px] font-pixel text-[#9F3F14] dark:text-[#FCA5A5]">
-                    <span>BRAKE</span>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <button
+                      type="button"
+                      onPointerDown={(e) => handleHoldStart('brake', e)}
+                      onPointerUp={handleHoldEnd}
+                      onPointerCancel={handleHoldEnd}
+                      onContextMenu={(e) => e.preventDefault()}
+                      style={{ WebkitTouchCallout: 'none' }}
+                      className="min-h-[42px] px-3 rounded-lg font-pixel text-[10px] bg-[#FFBBD9] active:bg-[#F99AC4] text-[#1D1B2A] border-2 border-[#252136] touch-none select-none cursor-pointer"
+                    >
+                      BRAKE ▼ ({brake}%)
+                    </button>
                     <input
+                      aria-label="Brake level"
                       type="range"
                       min={0}
                       max={100}
@@ -925,23 +1051,23 @@ export const MetroExpressGame: React.FC<Props> = ({
                           if (v > 0) simRef.current.throttle = 0;
                         }
                       }}
-                      className="w-20 accent-[#EF4444]"
+                      className="w-full sm:w-28 h-6 touch-none accent-[#EF4444] cursor-pointer"
                     />
-                  </label>
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-2 ml-auto">
+                <div className="grid grid-cols-2 sm:flex items-center gap-2 sm:ml-auto">
                   <button
                     type="button"
                     onClick={blowHorn}
-                    className="min-h-[36px] px-3 rounded-lg font-pixel text-[10px] bg-[#FFE885] text-[#1D1B2A] border-2 border-[#252136]"
+                    className="min-h-[44px] px-3.5 rounded-lg font-pixel text-[10px] bg-[#FFE885] active:bg-[#FFD952] text-[#1D1B2A] border-2 border-[#252136] touch-manipulation select-none cursor-pointer"
                   >
                     HORN
                   </button>
                   <button
                     type="button"
                     onClick={toggleDoors}
-                    className={`min-h-[36px] px-3 rounded-lg font-pixel text-[10px] border-2 border-[#252136] ${
+                    className={`min-h-[44px] px-3.5 rounded-lg font-pixel text-[10px] border-2 border-[#252136] touch-manipulation select-none cursor-pointer ${
                       doorsOpen ? 'bg-[#A6F0CC] text-[#12261D]' : 'bg-[#D9C4FF] text-[#1D1B2A]'
                     }`}
                   >

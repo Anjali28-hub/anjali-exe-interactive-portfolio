@@ -160,6 +160,7 @@ export const TurboKartGame: React.FC<Props> = ({
   const [muted, setMuted] = useState(false);
   const [customConfig, setCustomConfig] = useState<GameCustomConfig>(() => loadGameCustomConfig('turbo-kart'));
   const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [steerSide, setSteerSide] = useState<'left' | 'right' | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef<GameState>('READY');
@@ -168,7 +169,18 @@ export const TurboKartGame: React.FC<Props> = ({
   const customizeOpenRef = useRef(false);
   const onProgressRef = useRef(onProgress);
   const keysRef = useRef({ left: false, right: false, up: false, down: false, nitro: false });
+  const activeButtonPointersRef = useRef<Map<number, 'left' | 'right' | 'up' | 'down' | 'nitro'>>(new Map());
+  const steerPointerIdRef = useRef<number | null>(null);
+  const canvasDragRef = useRef<{ id: number; startX: number; left: boolean; right: boolean; up: boolean } | null>(null);
   const simRef = useRef<any>(null);
+
+  const clearAllInputs = useCallback(() => {
+    keysRef.current = { left: false, right: false, up: false, down: false, nitro: false };
+    activeButtonPointersRef.current.clear();
+    steerPointerIdRef.current = null;
+    canvasDragRef.current = null;
+    setSteerSide(null);
+  }, []);
 
   useEffect(() => {
     mutedRef.current = muted;
@@ -251,6 +263,7 @@ export const TurboKartGame: React.FC<Props> = ({
   }, [selectedKartId, selectedTrackId]);
 
   const startRace = useCallback(() => {
+    clearAllInputs();
     simRef.current = createSim();
     setLap(1);
     setPosition(4);
@@ -261,9 +274,10 @@ export const TurboKartGame: React.FC<Props> = ({
     stateRef.current = 'PLAYING';
     setGameState('PLAYING');
     playRetroTone(mutedRef.current, 440, 0.14, 'square', 880);
-  }, [createSim]);
+  }, [clearAllInputs, createSim]);
 
   const togglePause = useCallback(() => {
+    clearAllInputs();
     if (stateRef.current === 'PLAYING') {
       stateRef.current = 'PAUSED';
       setGameState('PAUSED');
@@ -273,7 +287,7 @@ export const TurboKartGame: React.FC<Props> = ({
       setGameState('PLAYING');
       playRetroTone(mutedRef.current, 523, 0.08, 'triangle', 659);
     }
-  }, []);
+  }, [clearAllInputs]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -298,17 +312,28 @@ export const TurboKartGame: React.FC<Props> = ({
       else if (e.key === ' ' || e.key === 'Shift') keysRef.current.nitro = false;
     };
     const onBlur = () => {
-      keysRef.current = { left: false, right: false, up: false, down: false, nitro: false };
+      clearAllInputs();
+    };
+    const onVisibilityChange = () => {
+      clearAllInputs();
+      if (document.hidden && stateRef.current === 'PLAYING') {
+        stateRef.current = 'PAUSED';
+        setGameState('PAUSED');
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
+    window.addEventListener('orientationchange', onBlur);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
+      window.removeEventListener('orientationchange', onBlur);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [startRace, togglePause]);
+  }, [clearAllInputs, startRace, togglePause]);
 
   useEffect(() => {
     if (gameState === 'READY') return;
@@ -352,15 +377,38 @@ export const TurboKartGame: React.FC<Props> = ({
       sim.elapsed += dt;
       if (sim.hitSlowTimer > 0) sim.hitSlowTimer = Math.max(0, sim.hitSlowTimer - dt);
 
+      // Combine keyboard, multi-touch buttons, and optional canvas drag input cleanly
+      let btnLeft = false;
+      let btnRight = false;
+      let btnUp = false;
+      let btnDown = false;
+      let btnNitro = false;
+      for (const act of activeButtonPointersRef.current.values()) {
+        if (act === 'left') btnLeft = true;
+        else if (act === 'right') btnRight = true;
+        else if (act === 'up') btnUp = true;
+        else if (act === 'down') btnDown = true;
+        else if (act === 'nitro') {
+          btnNitro = true;
+          btnUp = true;
+        }
+      }
+      const drag = canvasDragRef.current;
+      const leftHeld = keysRef.current.left || btnLeft || Boolean(drag?.left);
+      const rightHeld = keysRef.current.right || btnRight || Boolean(drag?.right);
+      const upHeld = keysRef.current.up || btnUp || Boolean(drag?.up);
+      const downHeld = keysRef.current.down || btnDown;
+      const nitroHeld = keysRef.current.nitro || btnNitro;
+
       // Steering & Speed
       const turnRate = 2.75;
-      if (keysRef.current.left) sim.angle -= turnRate * dt;
-      if (keysRef.current.right) sim.angle += turnRate * dt;
+      if (leftHeld) sim.angle -= turnRate * dt;
+      if (rightHeld) sim.angle += turnRate * dt;
 
       const cfg = customRef.current;
       const fxCount = cfg.settings.fxIntensity === 'low' ? 0 : cfg.settings.fxIntensity === 'high' ? 2 : 1;
 
-      const usingNitro = keysRef.current.nitro && sim.nitro > 4 && (keysRef.current.up || sim.speed > 60);
+      const usingNitro = nitroHeld && sim.nitro > 4 && (upHeld || sim.speed > 60);
       sim.boosting = usingNitro;
       if (usingNitro) {
         sim.nitro = Math.max(0, sim.nitro - 38 * dt);
@@ -400,9 +448,9 @@ export const TurboKartGame: React.FC<Props> = ({
         (offRoad ? 0.58 : 1) *
         (sim.hitSlowTimer > 0 ? 0.52 : 1);
 
-      if (keysRef.current.up) {
+      if (upHeld) {
         sim.speed = Math.min(maxSpd, sim.speed + sim.kartDef.accel * dt);
-      } else if (keysRef.current.down) {
+      } else if (downHeld) {
         sim.speed = Math.max(-110, sim.speed - sim.kartDef.accel * 1.2 * dt);
       } else {
         sim.speed *= Math.pow(0.28, dt);
@@ -556,11 +604,13 @@ export const TurboKartGame: React.FC<Props> = ({
       if (!ctx) return;
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      if (canvas.width !== W * dpr || canvas.height !== H * dpr) {
-        canvas.width = W * dpr;
-        canvas.height = H * dpr;
+      const targetW = Math.round(W * dpr);
+      const targetH = Math.round(H * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
       }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.setTransform(targetW / W, 0, 0, targetH / H, 0, 0);
 
       const camX = Math.max(0, Math.min(WORLD_W - W, sim.px - W / 2));
       const camY = Math.max(0, Math.min(WORLD_H - H, sim.py - H / 2));
@@ -682,18 +732,53 @@ export const TurboKartGame: React.FC<Props> = ({
     return () => window.cancelAnimationFrame(rafId);
   }, [gameState]);
 
+  const bindActionPointer = (action: 'up' | 'down' | 'nitro') => ({
+    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore synthetic events
+      }
+      activeButtonPointersRef.current.set(e.pointerId, action);
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
+      activeButtonPointersRef.current.delete(e.pointerId);
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore synthetic events
+      }
+    },
+    onPointerCancel: (e: React.PointerEvent<HTMLButtonElement>) => {
+      activeButtonPointersRef.current.delete(e.pointerId);
+    },
+    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+  });
+
+  const updateSteerPadPointer = (pointerId: number, clientX: number, el: HTMLDivElement) => {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const relX = clientX - rect.left;
+    const dir = relX < rect.width / 2 ? 'left' : 'right';
+    activeButtonPointersRef.current.set(pointerId, dir);
+    setSteerSide(dir);
+  };
+
   return (
     <div className="border-b-[2.5px] border-[#252136] dark:border-[#C4B5FD]/40 bg-[#F0FDF6] dark:bg-[#151221]">
       {gameState === 'READY' ? (
-        <div className="relative aspect-[16/10] w-full overflow-hidden">
+        <div className="relative min-h-[370px] sm:min-h-[395px] sm:aspect-[16/10] w-full overflow-hidden flex flex-col">
           <PixelImage
             src={project.thumbnail}
             alt={project.title}
             title={project.title}
             tone={project.tone}
-            className="w-full h-full object-cover"
+            className="absolute inset-0 w-full h-full object-cover"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#13111C]/95 via-[#13111C]/65 to-[#13111C]/25 flex flex-col justify-between p-4 sm:p-6">
+          <div className="relative flex-1 bg-gradient-to-t from-[#13111C]/95 via-[#13111C]/65 to-[#13111C]/25 flex flex-col justify-between gap-3 p-3.5 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-pixel text-[11px] px-2.5 py-1 rounded-md bg-[#1D1B2A]/90 text-[#A6F0CC] border border-[#A6F0CC]/50">
                 TURBO KART RUSH
@@ -721,7 +806,7 @@ export const TurboKartGame: React.FC<Props> = ({
                         disabled={!unlocked}
                         onClick={() => setSelectedKartId(k.id)}
                         title={unlocked ? k.name : k.unlockHint}
-                        className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-pixel border ${
+                        className={`inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 rounded text-[10px] font-pixel border touch-manipulation cursor-pointer ${
                           active
                             ? 'bg-[#FFE885] text-[#1D1B2A] border-white'
                             : unlocked
@@ -750,7 +835,7 @@ export const TurboKartGame: React.FC<Props> = ({
                         disabled={!unlocked}
                         onClick={() => setSelectedTrackId(t.id)}
                         title={unlocked ? t.name : t.unlockHint}
-                        className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-pixel border ${
+                        className={`inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 rounded text-[10px] font-pixel border touch-manipulation cursor-pointer ${
                           active
                             ? 'bg-[#A6F0CC] text-[#12261D] border-white'
                             : unlocked
@@ -772,13 +857,15 @@ export const TurboKartGame: React.FC<Props> = ({
                 <p className="text-xs sm:text-sm font-semibold">
                   Finish Top 2 across 3 laps, collect coins &amp; fire Nitro Boost to unlock new karts and tracks!
                 </p>
-                <p className="text-[11px] text-white/80">Steer: Arrow / WASD · Nitro: Space</p>
+                <p className="text-[11px] text-white/80">
+                  Touch ◀/▶ + GAS/NITRO or drag track · Keys: Arrow/WASD + Space
+                </p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setCustomizeOpen(true)}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#D9C4FF] hover:bg-[#E7D8FF] text-[#1D1B2A] pixel-btn whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#D9C4FF] hover:bg-[#E7D8FF] text-[#1D1B2A] pixel-btn whitespace-nowrap touch-manipulation cursor-pointer"
                 >
                   <Wand2 className="w-3.5 h-3.5" />
                   <span>CUSTOMIZE</span>
@@ -786,7 +873,7 @@ export const TurboKartGame: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={startRace}
-                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 rounded-xl text-xs sm:text-sm font-pixel bg-[#FFE885] hover:bg-[#FFD952] text-[#1D1B2A] pixel-btn whitespace-nowrap shrink-0"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 rounded-xl text-xs sm:text-sm font-pixel bg-[#FFE885] hover:bg-[#FFD952] text-[#1D1B2A] pixel-btn whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
                 >
                   <Play className="w-4 h-4 fill-current" />
                   <span>START GAME</span>
@@ -798,29 +885,29 @@ export const TurboKartGame: React.FC<Props> = ({
       ) : (
         <div className="flex flex-col">
           {/* Race HUD */}
-          <div className="px-4 py-2 bg-[#F0FDF6] dark:bg-[#142720] border-b-2 border-[#252136]/25 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-3 font-pixel text-xs">
-              <span className="text-[#1D1B2A] dark:text-[#FFE885]">POS: {position}/4</span>
-              <span className="text-[#126E47] dark:text-[#9CF3C8]">LAP: {lap}/{TOTAL_LAPS}</span>
-              <span className="text-[#5B35B5] dark:text-[#D5C2FF]">COINS: {coins}</span>
+          <div className="px-3 sm:px-4 py-2 bg-[#F0FDF6] dark:bg-[#142720] border-b-2 border-[#252136]/25 flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3 font-pixel text-[10px] sm:text-xs">
+              <span className="text-[#1D1B2A] dark:text-[#FFE885]">POS:{position}/4</span>
+              <span className="text-[#126E47] dark:text-[#9CF3C8]">LAP:{lap}/{TOTAL_LAPS}</span>
+              <span className="text-[#5B35B5] dark:text-[#D5C2FF]">C:{coins}</span>
               <span className="hidden sm:inline text-[#4A445E] dark:text-[#C9C3DC]">
                 {raceTime.toFixed(1)}s
               </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <div className="hidden sm:flex items-center gap-1.5 mr-1">
+              <div className="flex items-center gap-1">
                 <Flame className="w-3.5 h-3.5 text-[#D97706]" />
-                <div className="w-16 h-2.5 bg-[#E5E0EE] border border-[#252136] rounded-xs overflow-hidden">
+                <div className="w-12 sm:w-16 h-2.5 bg-[#E5E0EE] border border-[#252136] rounded-xs overflow-hidden">
                   <div className="h-full bg-[#FFE885]" style={{ width: `${nitro}%` }} />
                 </div>
               </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() => {
                   if (gameState === 'PLAYING') togglePause();
                   setCustomizeOpen(true);
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-pixel bg-[#D9C4FF] text-[#1D1B2A] border-2 border-[#252136] cursor-pointer"
+                className="inline-flex items-center gap-1 min-h-[34px] sm:min-h-[30px] px-2 sm:px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-pixel bg-[#D9C4FF] text-[#1D1B2A] border-2 border-[#252136] touch-manipulation cursor-pointer"
               >
                 <Wand2 className="w-3 h-3" />
                 <span>CUSTOMIZE</span>
@@ -829,7 +916,7 @@ export const TurboKartGame: React.FC<Props> = ({
                 type="button"
                 onClick={togglePause}
                 disabled={gameState === 'WON' || gameState === 'GAME_OVER'}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-pixel bg-[#FFFFFF] text-[#1D1B2A] border-2 border-[#252136] disabled:opacity-50"
+                className="inline-flex items-center gap-1 min-h-[34px] sm:min-h-[30px] px-2 sm:px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-pixel bg-[#FFFFFF] text-[#1D1B2A] border-2 border-[#252136] disabled:opacity-50 touch-manipulation cursor-pointer"
               >
                 {gameState === 'PAUSED' ? <Play className="w-3 h-3 fill-current" /> : <Pause className="w-3 h-3" />}
                 <span>{gameState === 'PAUSED' ? 'RESUME' : 'PAUSE'}</span>
@@ -837,7 +924,7 @@ export const TurboKartGame: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={startRace}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-pixel bg-[#A6F0CC] text-[#12261D] border-2 border-[#252136]"
+                className="inline-flex items-center gap-1 min-h-[34px] sm:min-h-[30px] px-2 sm:px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-pixel bg-[#A6F0CC] text-[#12261D] border-2 border-[#252136] touch-manipulation cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" />
                 <span>RESTART</span>
@@ -846,105 +933,221 @@ export const TurboKartGame: React.FC<Props> = ({
                 type="button"
                 onClick={() => setMuted((m) => !m)}
                 aria-label="Toggle sound"
-                className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-[#FFFFFF] text-[#1D1B2A] border-2 border-[#252136]"
+                className="inline-flex items-center justify-center w-8 h-8 sm:w-7 sm:h-7 rounded-md bg-[#FFFFFF] text-[#1D1B2A] border-2 border-[#252136] touch-manipulation cursor-pointer"
               >
                 {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
               </button>
             </div>
           </div>
 
-          <div className="relative aspect-[16/10] w-full select-none touch-none">
-            <canvas ref={canvasRef} className="w-full h-full block" />
-            {gameState === 'PAUSED' && (
-              <div className="absolute inset-0 bg-[#13111C]/75 flex flex-col items-center justify-center gap-4">
-                <p className="font-pixel text-xl text-[#FFE885]">RACE PAUSED</p>
-                <div className="flex gap-3">
-                  <button type="button" onClick={togglePause} className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#A6F0CC] text-[#12261D] pixel-btn">
-                    RESUME
-                  </button>
-                  <button type="button" onClick={startRace} className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#FFFFFF] text-[#1D1B2A] pixel-btn">
-                    RESTART
-                  </button>
+          <div className="relative w-full bg-[#13111C] flex items-center justify-center">
+            <div
+              className="relative w-full max-w-[min(100%,calc(52dvh*16/10))] aspect-[16/10] select-none touch-none"
+              style={{ WebkitTouchCallout: 'none' }}
+              onContextMenu={(e) => e.preventDefault()}
+            >
+              <canvas
+                ref={canvasRef}
+                onPointerDown={(e) => {
+                  if (gameState !== 'PLAYING') return;
+                  e.preventDefault();
+                  if (canvasDragRef.current && canvasDragRef.current.id !== e.pointerId) return;
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // Ignore synthetic events
+                  }
+                  canvasDragRef.current = {
+                    id: e.pointerId,
+                    startX: e.clientX,
+                    left: false,
+                    right: false,
+                    up: true,
+                  };
+                }}
+                onPointerMove={(e) => {
+                  const drag = canvasDragRef.current;
+                  if (!drag || drag.id !== e.pointerId || gameState !== 'PLAYING') return;
+                  const dx = e.clientX - drag.startX;
+                  drag.left = dx < -14;
+                  drag.right = dx > 14;
+                }}
+                onPointerUp={(e) => {
+                  if (canvasDragRef.current?.id === e.pointerId) {
+                    canvasDragRef.current = null;
+                  }
+                  try {
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
+                  } catch {
+                    // Ignore synthetic events
+                  }
+                }}
+                onPointerCancel={(e) => {
+                  if (canvasDragRef.current?.id === e.pointerId) {
+                    canvasDragRef.current = null;
+                  }
+                }}
+                className="w-full h-full block touch-none select-none"
+                style={{ WebkitTouchCallout: 'none' }}
+              />
+              {gameState === 'PAUSED' && (
+                <div className="absolute inset-0 bg-[#13111C]/75 flex flex-col items-center justify-center gap-3 p-4 text-center overflow-y-auto">
+                  <p className="font-pixel text-base sm:text-xl text-[#FFE885]">RACE PAUSED</p>
+                  <div className="flex flex-wrap justify-center gap-2.5 sm:gap-3">
+                    <button type="button" onClick={togglePause} className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#A6F0CC] text-[#12261D] pixel-btn touch-manipulation">
+                      RESUME
+                    </button>
+                    <button type="button" onClick={startRace} className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#FFFFFF] text-[#1D1B2A] pixel-btn touch-manipulation">
+                      RESTART
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
-            {(gameState === 'WON' || gameState === 'GAME_OVER') && (
-              <div className="absolute inset-0 bg-[#13111C]/85 flex flex-col items-center justify-center gap-3 p-6 text-center">
-                <p className={`font-pixel text-xl sm:text-2xl ${gameState === 'WON' ? 'text-[#A6F0CC]' : 'text-[#FFBBD9]'}`}>
-                  {gameState === 'WON' ? `FINISHED #${finalRank} · PODIUM WIN!` : `FINISHED #${finalRank} · TRY AGAIN!`}
-                </p>
-                <p className="font-pixel text-xs sm:text-sm text-[#FFE885]">
-                  SCORE: {score} · TIME: {raceTime.toFixed(1)}s · COINS: {coins}
-                </p>
-                <div className="flex flex-wrap justify-center gap-3 pt-1">
-                  <button type="button" onClick={startRace} className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2 rounded-xl text-xs font-pixel bg-[#FFE885] text-[#1D1B2A] pixel-btn">
-                    <RotateCcw className="w-4 h-4" />
-                    <span>RACE AGAIN</span>
+              )}
+              {(gameState === 'WON' || gameState === 'GAME_OVER') && (
+                <div className="absolute inset-0 bg-[#13111C]/85 flex flex-col items-center justify-center gap-2 sm:gap-3 p-3 sm:p-6 text-center overflow-y-auto">
+                  <p className={`font-pixel text-base sm:text-2xl ${gameState === 'WON' ? 'text-[#A6F0CC]' : 'text-[#FFBBD9]'}`}>
+                    {gameState === 'WON' ? `FINISHED #${finalRank} · PODIUM WIN!` : `FINISHED #${finalRank} · TRY AGAIN!`}
+                  </p>
+                  <p className="font-pixel text-xs sm:text-sm text-[#FFE885]">
+                    SCORE: {score} · TIME: {raceTime.toFixed(1)}s · COINS: {coins}
+                  </p>
+                  <div className="flex flex-wrap justify-center gap-2 sm:gap-3 pt-1">
+                    <button type="button" onClick={startRace} className="inline-flex items-center gap-2 min-h-[42px] sm:min-h-[44px] px-4 sm:px-5 py-2 rounded-xl text-[11px] sm:text-xs font-pixel bg-[#FFE885] text-[#1D1B2A] pixel-btn touch-manipulation">
+                      <RotateCcw className="w-4 h-4" />
+                      <span>RACE AGAIN</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearAllInputs();
+                        setGameState('READY');
+                      }}
+                      className="min-h-[42px] sm:min-h-[44px] px-3.5 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-pixel bg-[#D9C4FF] text-[#1D1B2A] pixel-btn touch-manipulation"
+                    >
+                      GARAGE
+                    </button>
+                    <button type="button" onClick={onBackToPortfolio} className="inline-flex items-center gap-2 min-h-[42px] sm:min-h-[44px] px-3.5 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-pixel bg-[#FFFFFF] text-[#1D1B2A] pixel-btn touch-manipulation">
+                      <ArrowLeft className="w-4 h-4" />
+                      <span>BACK TO PORTFOLIO</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Mobile & Touch Two-Thumb Cockpit Controls */}
+          <div className="px-2.5 sm:px-4 py-2.5 bg-[#FFFFFF] dark:bg-[#1D192B] border-t-2 border-[#252136]/20 flex items-center justify-between gap-2">
+            {customConfig.settings.controlPref === 'keyboard' ? (
+              <span className="text-xs text-[#4A445E] dark:text-[#C9C3DC]">
+                Keyboard Controls: Arrow / WASD Steer &amp; Throttle · Space Nitro
+              </span>
+            ) : (
+              <>
+                {/* Left Thumb Slide-Capable Steering Pad */}
+                <div
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    if (steerPointerIdRef.current !== null && steerPointerIdRef.current !== e.pointerId) return;
+                    steerPointerIdRef.current = e.pointerId;
+                    try {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                    } catch {
+                      // Ignore synthetic events
+                    }
+                    updateSteerPadPointer(e.pointerId, e.clientX, e.currentTarget);
+                  }}
+                  onPointerMove={(e) => {
+                    if (steerPointerIdRef.current === e.pointerId) {
+                      updateSteerPadPointer(e.pointerId, e.clientX, e.currentTarget);
+                    }
+                  }}
+                  onPointerUp={(e) => {
+                    if (steerPointerIdRef.current === e.pointerId) {
+                      steerPointerIdRef.current = null;
+                      setSteerSide(null);
+                    }
+                    activeButtonPointersRef.current.delete(e.pointerId);
+                    try {
+                      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                        e.currentTarget.releasePointerCapture(e.pointerId);
+                      }
+                    } catch {
+                      // Ignore synthetic events
+                    }
+                  }}
+                  onPointerCancel={(e) => {
+                    if (steerPointerIdRef.current === e.pointerId) {
+                      steerPointerIdRef.current = null;
+                      setSteerSide(null);
+                    }
+                    activeButtonPointersRef.current.delete(e.pointerId);
+                  }}
+                  onContextMenu={(e) => e.preventDefault()}
+                  style={{ WebkitTouchCallout: 'none' }}
+                  className="grid grid-cols-2 gap-1.5 touch-none select-none shrink-0"
+                >
+                  <button
+                    type="button"
+                    aria-label="Steer left"
+                    className={`min-w-[52px] sm:min-w-[48px] min-h-[46px] sm:min-h-[38px] rounded-lg font-pixel text-sm border-2 border-[#252136] pointer-events-none select-none transition-colors ${
+                      steerSide === 'left'
+                        ? 'bg-[#D9C4FF] text-[#1D1B2A]'
+                        : 'bg-[#EFE7FF] dark:bg-[#2E2647] text-[#1D1B2A] dark:text-[#F4F1FA]'
+                    }`}
+                  >
+                    ◀
                   </button>
                   <button
                     type="button"
-                    onClick={() => setGameState('READY')}
-                    className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#D9C4FF] text-[#1D1B2A] pixel-btn"
+                    aria-label="Steer right"
+                    className={`min-w-[52px] sm:min-w-[48px] min-h-[46px] sm:min-h-[38px] rounded-lg font-pixel text-sm border-2 border-[#252136] pointer-events-none select-none transition-colors ${
+                      steerSide === 'right'
+                        ? 'bg-[#D9C4FF] text-[#1D1B2A]'
+                        : 'bg-[#EFE7FF] dark:bg-[#2E2647] text-[#1D1B2A] dark:text-[#F4F1FA]'
+                    }`}
                   >
-                    GARAGE
-                  </button>
-                  <button type="button" onClick={onBackToPortfolio} className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#FFFFFF] text-[#1D1B2A] pixel-btn">
-                    <ArrowLeft className="w-4 h-4" />
-                    <span>BACK TO PORTFOLIO</span>
+                    ▶
                   </button>
                 </div>
-              </div>
-            )}
-          </div>
 
-          {/* Mobile & Touch Controls */}
-          <div className="px-4 py-2.5 bg-[#FFFFFF] dark:bg-[#1D192B] border-t-2 border-[#252136]/20 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs text-[#4A445E] dark:text-[#C9C3DC]">
-              Steer: Arrow / WASD · Nitro: Space
-            </span>
-            {customConfig.settings.controlPref !== 'keyboard' && (
-              <div className="flex items-center gap-1.5 ml-auto">
-                <button
-                  type="button"
-                  onPointerDown={() => { keysRef.current.left = true; }}
-                  onPointerUp={() => { keysRef.current.left = false; }}
-                  onPointerLeave={() => { keysRef.current.left = false; }}
-                  onPointerCancel={() => { keysRef.current.left = false; }}
-                  className="min-w-[42px] min-h-[36px] rounded-lg font-pixel text-xs bg-[#EFE7FF] dark:bg-[#2E2647] text-[#1D1B2A] dark:text-[#F4F1FA] border-2 border-[#252136]"
-                >
-                  ◀
-                </button>
-                <button
-                  type="button"
-                  onPointerDown={() => { keysRef.current.up = true; }}
-                  onPointerUp={() => { keysRef.current.up = false; }}
-                  onPointerLeave={() => { keysRef.current.up = false; }}
-                  onPointerCancel={() => { keysRef.current.up = false; }}
-                  className="min-w-[54px] min-h-[36px] px-2 rounded-lg font-pixel text-[10px] bg-[#A6F0CC] text-[#12261D] border-2 border-[#252136]"
-                >
-                  GAS
-                </button>
-                <button
-                  type="button"
-                  onPointerDown={() => { keysRef.current.nitro = true; keysRef.current.up = true; }}
-                  onPointerUp={() => { keysRef.current.nitro = false; keysRef.current.up = false; }}
-                  onPointerLeave={() => { keysRef.current.nitro = false; keysRef.current.up = false; }}
-                  onPointerCancel={() => { keysRef.current.nitro = false; keysRef.current.up = false; }}
-                  className="min-w-[60px] min-h-[36px] px-2 rounded-lg font-pixel text-[10px] bg-[#FFE885] text-[#1D1B2A] border-2 border-[#252136]"
-                >
-                  NITRO
-                </button>
-                <button
-                  type="button"
-                  onPointerDown={() => { keysRef.current.right = true; }}
-                  onPointerUp={() => { keysRef.current.right = false; }}
-                  onPointerLeave={() => { keysRef.current.right = false; }}
-                  onPointerCancel={() => { keysRef.current.right = false; }}
-                  className="min-w-[42px] min-h-[36px] rounded-lg font-pixel text-xs bg-[#EFE7FF] dark:bg-[#2E2647] text-[#1D1B2A] dark:text-[#F4F1FA] border-2 border-[#252136]"
-                >
-                  ▶
-                </button>
-              </div>
+                <span className="hidden md:inline text-xs text-[#4A445E] dark:text-[#C9C3DC] text-center">
+                  Steer: Arrow / WASD or ◀/▶ · Nitro: Space
+                </span>
+
+                {/* Right Thumb Multi-Touch Pedals */}
+                <div className="flex items-center gap-1.5 ml-auto touch-none select-none shrink-0">
+                  <button
+                    type="button"
+                    aria-label="Reverse or brake"
+                    {...bindActionPointer('down')}
+                    style={{ WebkitTouchCallout: 'none' }}
+                    className="min-w-[42px] sm:min-w-[44px] min-h-[46px] sm:min-h-[38px] px-1.5 rounded-lg font-pixel text-[10px] bg-[#FFBBD9] active:bg-[#F99AC4] text-[#1D1B2A] border-2 border-[#252136] touch-none select-none cursor-pointer"
+                  >
+                    REV
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Accelerate"
+                    {...bindActionPointer('up')}
+                    style={{ WebkitTouchCallout: 'none' }}
+                    className="min-w-[56px] sm:min-w-[58px] min-h-[46px] sm:min-h-[38px] px-2 rounded-lg font-pixel text-[10px] bg-[#A6F0CC] active:bg-[#7DE4B4] text-[#12261D] border-2 border-[#252136] touch-none select-none cursor-pointer"
+                  >
+                    GAS
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Nitro boost"
+                    {...bindActionPointer('nitro')}
+                    style={{ WebkitTouchCallout: 'none' }}
+                    className="min-w-[58px] sm:min-w-[62px] min-h-[46px] sm:min-h-[38px] px-2 rounded-lg font-pixel text-[10px] bg-[#FFE885] active:bg-[#FFD952] text-[#1D1B2A] border-2 border-[#252136] touch-none select-none cursor-pointer"
+                  >
+                    NITRO
+                  </button>
+                </div>
+              </>
             )}
           </div>
         </div>

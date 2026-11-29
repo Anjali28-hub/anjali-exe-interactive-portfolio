@@ -144,6 +144,8 @@ export const ZenPotteryGame: React.FC<Props> = ({
   const customizeOpenRef = useRef(false);
   const onProgressRef = useRef(onProgress);
   const draggingRef = useRef(false);
+  const activePointerIdRef = useRef<number | null>(null);
+  const lastSliceRef = useRef<number | null>(null);
   const lastSoundRef = useRef(0);
   const kilnTempRef = useRef(25);
 
@@ -322,11 +324,13 @@ export const ZenPotteryGame: React.FC<Props> = ({
         const ctx = canvas.getContext('2d');
         if (ctx) {
           const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          if (canvas.width !== W * dpr || canvas.height !== H * dpr) {
-            canvas.width = W * dpr;
-            canvas.height = H * dpr;
+          const targetW = Math.round(W * dpr);
+          const targetH = Math.round(H * dpr);
+          if (canvas.width !== targetW || canvas.height !== targetH) {
+            canvas.width = targetW;
+            canvas.height = targetH;
           }
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.setTransform(targetW / W, 0, 0, targetH / H, 0, 0);
 
           const cfg = customRef.current;
           const themePal = getThemePalette(cfg.theme);
@@ -528,26 +532,35 @@ export const ZenPotteryGame: React.FC<Props> = ({
   }, [clayId, gameState, save.shelf, templateIdx]);
 
   const applyStudioPointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) return;
     const pot = potRef.current;
     const rect = e.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0) return;
+    if (rect.width <= 0 || rect.height <= 0) return;
     const x = ((e.clientX - rect.left) / rect.width) * W;
     const y = ((e.clientY - rect.top) / rect.height) * H;
     const cx = W / 2 + 20;
     const baseY = H - 74;
     const sliceH = pot.potHeight / SLICES;
-    const sliceIdx = Math.floor((baseY - y) / sliceH);
-    if (sliceIdx < 0 || sliceIdx >= SLICES) return;
+    const rawIdx = Math.floor((baseY - y) / sliceH);
+    if (rawIdx < -1 || rawIdx > SLICES) return;
+    const sliceIdx = Math.max(0, Math.min(SLICES - 1, rawIdx));
+
+    const prevSlice = lastSliceRef.current ?? sliceIdx;
+    const startSlice = Math.min(prevSlice, sliceIdx);
+    const endSlice = Math.max(prevSlice, sliceIdx);
+    lastSliceRef.current = sliceIdx;
 
     const now = performance.now();
 
     if (gameState === 'SCULPT') {
       const targetR = Math.max(22, Math.min(108, Math.abs(x - cx)));
-      for (let d = -2; d <= 2; d++) {
-        const idx = sliceIdx + d;
-        if (idx >= 0 && idx < SLICES) {
-          const weight = d === 0 ? 0.45 : d === -1 || d === 1 ? 0.25 : 0.1;
-          pot.radii[idx] += (targetR - pot.radii[idx]) * weight;
+      for (let s = startSlice; s <= endSlice; s++) {
+        for (let d = -2; d <= 2; d++) {
+          const idx = s + d;
+          if (idx >= 0 && idx < SLICES) {
+            const weight = d === 0 ? 0.42 : d === -1 || d === 1 ? 0.22 : 0.08;
+            pot.radii[idx] += (targetR - pot.radii[idx]) * weight;
+          }
         }
       }
       // Subtle height adjust when dragging top slices
@@ -566,8 +579,10 @@ export const ZenPotteryGame: React.FC<Props> = ({
           playRetroTone(mutedRef.current, 660, 0.08, 'triangle', 880);
         }
       } else {
-        pot.bandColors[sliceIdx] = glazeHex;
-        if (sliceIdx + 1 < SLICES) pot.bandColors[sliceIdx + 1] = glazeHex;
+        for (let s = startSlice; s <= endSlice; s++) {
+          pot.bandColors[s] = glazeHex;
+          if (s + 1 < SLICES) pot.bandColors[s + 1] = glazeHex;
+        }
         if (now - lastSoundRef.current > 110) {
           lastSoundRef.current = now;
           playRetroTone(mutedRef.current, 320 + sliceIdx * 8, 0.04, 'triangle', undefined, 0.02);
@@ -605,15 +620,15 @@ export const ZenPotteryGame: React.FC<Props> = ({
   return (
     <div className="border-b-[2.5px] border-[#252136] dark:border-[#C4B5FD]/40 bg-[#FFFBEB] dark:bg-[#151221]">
       {gameState === 'READY' || gameState === 'STUDIO_SHOP' ? (
-        <div className="relative aspect-[16/10] w-full overflow-hidden">
+        <div className="relative min-h-[370px] sm:min-h-[395px] sm:aspect-[16/10] w-full overflow-hidden flex flex-col">
           <PixelImage
             src={project.thumbnail}
             alt={project.title}
             title={project.title}
             tone={project.tone}
-            className="w-full h-full object-cover"
+            className="absolute inset-0 w-full h-full object-cover"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#1D140E]/96 via-[#1D140E]/68 to-[#1D140E]/25 flex flex-col justify-between p-4 sm:p-6">
+          <div className="relative flex-1 bg-gradient-to-t from-[#1D140E]/96 via-[#1D140E]/68 to-[#1D140E]/25 flex flex-col justify-between gap-3 p-3.5 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 font-pixel text-[11px] px-2.5 py-1 rounded-md bg-[#1D1B2A]/90 text-[#FFE885] border border-[#FFE885]/50">
                 <Palette className="w-3.5 h-3.5" />
@@ -639,7 +654,7 @@ export const ZenPotteryGame: React.FC<Props> = ({
                         type="button"
                         disabled={!owned && save.coins < c.cost}
                         onClick={() => unlockClay(c.id, c.cost)}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-pixel border ${
+                        className={`inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 rounded-lg text-[10px] font-pixel border touch-manipulation ${
                           clayId === c.id
                             ? 'bg-[#FFE885] text-[#1D1B2A] border-white'
                             : owned
@@ -662,7 +677,7 @@ export const ZenPotteryGame: React.FC<Props> = ({
                         type="button"
                         disabled={!owned && save.coins < g.cost}
                         onClick={() => unlockGlaze(g.id, g.hex, g.cost)}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-pixel border ${
+                        className={`inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 rounded-lg text-[10px] font-pixel border touch-manipulation ${
                           owned ? 'bg-[#2E2647] text-white border-white/30' : 'bg-[#1D1B2A] text-white/75 border-white/15 disabled:opacity-45'
                         }`}
                       >
@@ -682,7 +697,7 @@ export const ZenPotteryGame: React.FC<Props> = ({
                       key={t.id}
                       type="button"
                       onClick={() => setTemplateIdx(idx)}
-                      className={`px-2.5 py-1.5 rounded-lg text-[10px] font-pixel border ${
+                      className={`min-h-[34px] px-2.5 py-1.5 rounded-lg text-[10px] font-pixel border touch-manipulation ${
                         templateIdx === idx
                           ? 'bg-[#FFE885] text-[#1D1B2A] border-white'
                           : 'bg-[#2E2647] text-white border-white/25'
@@ -701,14 +716,14 @@ export const ZenPotteryGame: React.FC<Props> = ({
                   Sculpt spinning clay, fire it in the kiln, paint glossy glazes &amp; auction your art!
                 </p>
                 <p className="text-[11px] text-white/80">
-                  Drag cursor or finger gently along the spinning clay to shape &amp; glaze.
+                  Drag finger or cursor gently along the spinning clay to shape &amp; glaze.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setCustomizeOpen(true)}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#A6F0CC] hover:bg-[#8CE8BC] text-[#12261D] pixel-btn cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#A6F0CC] hover:bg-[#8CE8BC] text-[#12261D] pixel-btn touch-manipulation cursor-pointer"
                 >
                   <Wand2 className="w-3.5 h-3.5" />
                   <span>CUSTOMIZE</span>
@@ -716,14 +731,14 @@ export const ZenPotteryGame: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setGameState((s) => (s === 'STUDIO_SHOP' ? 'READY' : 'STUDIO_SHOP'))}
-                  className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#D9C4FF] text-[#1D1B2A] pixel-btn cursor-pointer"
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-pixel bg-[#D9C4FF] text-[#1D1B2A] pixel-btn touch-manipulation cursor-pointer"
                 >
                   {gameState === 'STUDIO_SHOP' ? 'SILHOUETTES' : 'SHOP'}
                 </button>
                 <button
                   type="button"
                   onClick={startStudio}
-                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 rounded-xl text-xs sm:text-sm font-pixel bg-[#FFE885] hover:bg-[#FFD952] text-[#1D1B2A] pixel-btn whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 rounded-xl text-xs sm:text-sm font-pixel bg-[#FFE885] hover:bg-[#FFD952] text-[#1D1B2A] pixel-btn whitespace-nowrap touch-manipulation cursor-pointer"
                 >
                   <Play className="w-4 h-4 fill-current" />
                   <span>SPIN WHEEL</span>
@@ -734,8 +749,8 @@ export const ZenPotteryGame: React.FC<Props> = ({
         </div>
       ) : (
         <div className="flex flex-col">
-          <div className="px-4 py-2 bg-[#FFF5C4] dark:bg-[#312B16] border-b-2 border-[#252136]/25 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-3 font-pixel text-xs">
+          <div className="px-3 sm:px-4 py-2 bg-[#FFF5C4] dark:bg-[#312B16] border-b-2 border-[#252136]/25 flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3 font-pixel text-[10px] sm:text-xs">
               <span className="text-[#7D5E00] dark:text-[#FFE994]">
                 {gameState === 'SCULPT' ? 'STEP 1: SCULPT' : gameState === 'FIRING' ? 'KILN FIRING' : gameState === 'PAINT' ? 'STEP 2: GLAZE' : 'AUCTION'}
               </span>
@@ -743,14 +758,14 @@ export const ZenPotteryGame: React.FC<Props> = ({
               <span className="hidden sm:inline text-[#1D1B2A] dark:text-[#FFFFFF]">COINS: {save.coins}</span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() => {
                   if (gameState === 'SCULPT' || gameState === 'PAINT') togglePause();
                   setCustomizeOpen(true);
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-pixel bg-[#D9C4FF] text-[#1D1B2A] border-2 border-[#252136] cursor-pointer"
+                className="inline-flex items-center gap-1 min-h-[34px] sm:min-h-[30px] px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-pixel bg-[#D9C4FF] text-[#1D1B2A] border-2 border-[#252136] touch-manipulation cursor-pointer"
               >
                 <Wand2 className="w-3 h-3" />
                 <span>CUSTOMIZE</span>
@@ -759,14 +774,16 @@ export const ZenPotteryGame: React.FC<Props> = ({
                 type="button"
                 onClick={togglePause}
                 disabled={gameState === 'FIRING' || gameState === 'SHOWCASE'}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-pixel bg-[#FFFFFF] text-[#1D1B2A] border-2 border-[#252136] disabled:opacity-50"
+                aria-label={gameState === 'PAUSED' ? 'Resume studio' : 'Pause studio'}
+                className="inline-flex items-center gap-1 min-h-[34px] sm:min-h-[30px] px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-pixel bg-[#FFFFFF] text-[#1D1B2A] border-2 border-[#252136] disabled:opacity-50 touch-manipulation cursor-pointer"
               >
                 {gameState === 'PAUSED' ? <Play className="w-3 h-3 fill-current" /> : <Pause className="w-3 h-3" />}
               </button>
               <button
                 type="button"
                 onClick={startStudio}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-pixel bg-[#A6F0CC] text-[#12261D] border-2 border-[#252136]"
+                aria-label="Restart clay vessel"
+                className="inline-flex items-center gap-1 min-h-[34px] sm:min-h-[30px] px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-pixel bg-[#A6F0CC] text-[#12261D] border-2 border-[#252136] touch-manipulation cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" />
               </button>
@@ -774,69 +791,116 @@ export const ZenPotteryGame: React.FC<Props> = ({
                 type="button"
                 onClick={() => setMuted((m) => !m)}
                 aria-label="Toggle sound"
-                className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-[#FFFFFF] text-[#1D1B2A] border-2 border-[#252136]"
+                className="inline-flex items-center justify-center w-8 h-8 sm:w-7 sm:h-7 rounded-md bg-[#FFFFFF] text-[#1D1B2A] border-2 border-[#252136] touch-manipulation cursor-pointer"
               >
                 {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
               </button>
             </div>
           </div>
 
-          <div className="relative aspect-[32/19] w-full select-none touch-none">
-            <canvas
-              ref={canvasRef}
-              onPointerDown={(e) => {
-                if (gameState !== 'SCULPT' && gameState !== 'PAINT') return;
-                draggingRef.current = true;
-                applyStudioPointer(e);
-              }}
-              onPointerMove={(e) => {
-                if (draggingRef.current) applyStudioPointer(e);
-              }}
-              onPointerUp={() => { draggingRef.current = false; }}
-              onPointerLeave={() => { draggingRef.current = false; }}
-              className="w-full h-full block cursor-pointer"
-            />
+          <div className="relative w-full bg-[#291D14] flex items-center justify-center">
+            <div
+              className="relative w-full max-w-[min(100%,calc(55dvh*32/19))] aspect-[32/19] select-none touch-none"
+              style={{ WebkitTouchCallout: 'none' }}
+              onContextMenu={(e) => e.preventDefault()}
+            >
+              <canvas
+                ref={canvasRef}
+                onPointerDown={(e) => {
+                  if (gameState !== 'SCULPT' && gameState !== 'PAINT') return;
+                  e.preventDefault();
+                  if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) return;
+                  activePointerIdRef.current = e.pointerId;
+                  lastSliceRef.current = null;
+                  draggingRef.current = true;
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // Ignore synthetic events
+                  }
+                  applyStudioPointer(e);
+                }}
+                onPointerMove={(e) => {
+                  if (draggingRef.current) applyStudioPointer(e);
+                }}
+                onPointerUp={(e) => {
+                  if (activePointerIdRef.current === e.pointerId) {
+                    activePointerIdRef.current = null;
+                  }
+                  draggingRef.current = false;
+                  lastSliceRef.current = null;
+                  try {
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
+                  } catch {
+                    // Ignore synthetic events
+                  }
+                }}
+                onPointerCancel={(e) => {
+                  if (activePointerIdRef.current === e.pointerId) {
+                    activePointerIdRef.current = null;
+                  }
+                  draggingRef.current = false;
+                  lastSliceRef.current = null;
+                }}
+                onPointerLeave={(e) => {
+                  try {
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) return;
+                  } catch {
+                    // Ignore synthetic events
+                  }
+                  if (activePointerIdRef.current === e.pointerId) {
+                    activePointerIdRef.current = null;
+                  }
+                  draggingRef.current = false;
+                  lastSliceRef.current = null;
+                }}
+                className="w-full h-full block cursor-pointer touch-none select-none"
+                style={{ WebkitTouchCallout: 'none' }}
+              />
 
-            {gameState === 'PAUSED' && (
-              <div className="absolute inset-0 bg-[#13111C]/78 flex flex-col items-center justify-center gap-4">
-                <p className="font-pixel text-xl text-[#FFE885]">STUDIO PAUSED</p>
-                <div className="flex gap-3">
-                  <button type="button" onClick={togglePause} className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#A6F0CC] text-[#12261D] pixel-btn">
-                    RESUME
-                  </button>
-                  <button type="button" onClick={startStudio} className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#FFFFFF] text-[#1D1B2A] pixel-btn">
-                    NEW CLAY
-                  </button>
+              {gameState === 'PAUSED' && (
+                <div className="absolute inset-0 bg-[#13111C]/78 flex flex-col items-center justify-center gap-3 p-4 text-center overflow-y-auto">
+                  <p className="font-pixel text-base sm:text-xl text-[#FFE885]">STUDIO PAUSED</p>
+                  <div className="flex flex-wrap justify-center gap-2.5 sm:gap-3">
+                    <button type="button" onClick={togglePause} className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#A6F0CC] text-[#12261D] pixel-btn touch-manipulation">
+                      RESUME
+                    </button>
+                    <button type="button" onClick={startStudio} className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#FFFFFF] text-[#1D1B2A] pixel-btn touch-manipulation">
+                      NEW CLAY
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {gameState === 'SHOWCASE' && (
-              <div className="absolute inset-0 bg-[#1D140E]/86 flex flex-col items-center justify-center gap-3 p-6 text-center">
-                <p className="font-pixel text-xl sm:text-2xl text-[#A6F0CC]">MASTERPIECE SOLD!</p>
-                <p className="font-pixel text-sm text-[#FFE885]">
-                  SHAPE MATCH: {matchPct}% · AUCTION VALUE: {auctionCoins} PTS
-                </p>
-                <div className="flex flex-wrap justify-center gap-3 pt-1">
-                  <button type="button" onClick={startStudio} className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2 rounded-xl text-xs font-pixel bg-[#FFE885] text-[#1D1B2A] pixel-btn">
-                    <RotateCcw className="w-4 h-4" />
-                    <span>CRAFT ANOTHER</span>
-                  </button>
-                  <button type="button" onClick={() => setGameState('STUDIO_SHOP')} className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#D9C4FF] text-[#1D1B2A] pixel-btn">
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>STUDIO SHOP</span>
-                  </button>
-                  <button type="button" onClick={onBackToPortfolio} className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl text-xs font-pixel bg-[#FFFFFF] text-[#1D1B2A] pixel-btn">
-                    <ArrowLeft className="w-4 h-4" />
-                    <span>BACK TO PORTFOLIO</span>
-                  </button>
+              {gameState === 'SHOWCASE' && (
+                <div className="absolute inset-0 bg-[#1D140E]/86 flex flex-col items-center justify-center gap-2 sm:gap-3 p-3 sm:p-6 text-center overflow-y-auto">
+                  <p className="font-pixel text-base sm:text-2xl text-[#A6F0CC]">MASTERPIECE SOLD!</p>
+                  <p className="font-pixel text-xs sm:text-sm text-[#FFE885]">
+                    SHAPE MATCH: {matchPct}% · AUCTION VALUE: {auctionCoins} PTS
+                  </p>
+                  <div className="flex flex-wrap justify-center gap-2 sm:gap-3 pt-1">
+                    <button type="button" onClick={startStudio} className="inline-flex items-center gap-2 min-h-[42px] sm:min-h-[44px] px-4 sm:px-5 py-2 rounded-xl text-[11px] sm:text-xs font-pixel bg-[#FFE885] text-[#1D1B2A] pixel-btn touch-manipulation">
+                      <RotateCcw className="w-4 h-4" />
+                      <span>CRAFT ANOTHER</span>
+                    </button>
+                    <button type="button" onClick={() => setGameState('STUDIO_SHOP')} className="inline-flex items-center gap-1.5 min-h-[42px] sm:min-h-[44px] px-3.5 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-pixel bg-[#D9C4FF] text-[#1D1B2A] pixel-btn touch-manipulation">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>STUDIO SHOP</span>
+                    </button>
+                    <button type="button" onClick={onBackToPortfolio} className="inline-flex items-center gap-2 min-h-[42px] sm:min-h-[44px] px-3.5 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-pixel bg-[#FFFFFF] text-[#1D1B2A] pixel-btn touch-manipulation">
+                      <ArrowLeft className="w-4 h-4" />
+                      <span>BACK TO PORTFOLIO</span>
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
           {/* Step-Specific Crafting Controls */}
-          <div className="px-3 py-2.5 bg-[#FFFFFF] dark:bg-[#1D192B] border-t-2 border-[#252136]/20 flex flex-wrap items-center justify-between gap-2">
+          <div className="px-2.5 sm:px-3 py-2.5 bg-[#FFFFFF] dark:bg-[#1D192B] border-t-2 border-[#252136]/20 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5">
             {gameState === 'SCULPT' ? (
               <>
                 <span className="text-xs text-[#4A445E] dark:text-[#C9C3DC]">
@@ -845,7 +909,7 @@ export const ZenPotteryGame: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={startKilnFiring}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-lg font-pixel text-xs bg-[#FB923C] text-[#1D1B2A] border-2 border-[#252136] ml-auto"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] w-full sm:w-auto px-4 rounded-lg font-pixel text-xs bg-[#FB923C] active:bg-[#F97316] text-[#1D1B2A] border-2 border-[#252136] sm:ml-auto touch-manipulation cursor-pointer"
                 >
                   <Flame className="w-3.5 h-3.5" />
                   <span>FIRE IN KILN</span>
@@ -853,17 +917,20 @@ export const ZenPotteryGame: React.FC<Props> = ({
               </>
             ) : gameState === 'PAINT' ? (
               <>
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-2">
                   {GLAZES.filter((g) => save.unlockedGlazes.includes(g.id)).map((g) => (
                     <button
                       key={g.id}
                       type="button"
                       title={g.name}
+                      aria-label={`Select ${g.name} glaze`}
                       onClick={() => {
                         setGlazeHex(g.hex);
                         setStamp('none');
                       }}
-                      className={`w-7 h-7 rounded-full border-2 ${glazeHex === g.hex && stamp === 'none' ? 'border-[#1D1B2A] scale-110' : 'border-[#252136]/40'}`}
+                      className={`w-9 h-9 sm:w-8 sm:h-8 rounded-full border-2 touch-manipulation cursor-pointer ${
+                        glazeHex === g.hex && stamp === 'none' ? 'border-[#1D1B2A] dark:border-white scale-110 ring-2 ring-[#FFE885]' : 'border-[#252136]/40'
+                      }`}
                       style={{ backgroundColor: g.hex }}
                     />
                   ))}
@@ -871,8 +938,11 @@ export const ZenPotteryGame: React.FC<Props> = ({
                     <button
                       key={st}
                       type="button"
+                      aria-label={`Select ${st} stamp`}
                       onClick={() => setStamp((cur) => (cur === st ? 'none' : st))}
-                      className={`px-2 py-1 rounded text-[10px] font-pixel border-2 ${stamp === st ? 'bg-[#FFE885] text-[#1D1B2A] border-[#252136]' : 'bg-[#EFE7FF] text-[#1D1B2A] border-[#252136]/40'}`}
+                      className={`min-w-[40px] min-h-[40px] px-2.5 py-1 rounded-lg text-xs font-pixel border-2 touch-manipulation cursor-pointer ${
+                        stamp === st ? 'bg-[#FFE885] text-[#1D1B2A] border-[#252136]' : 'bg-[#EFE7FF] text-[#1D1B2A] border-[#252136]/40'
+                      }`}
                     >
                       {st === 'flower' ? '✿' : st === 'wave' ? '≈' : '★'}
                     </button>
@@ -881,7 +951,7 @@ export const ZenPotteryGame: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={finishAndAuction}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-lg font-pixel text-xs bg-[#A6F0CC] text-[#12261D] border-2 border-[#252136] ml-auto"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] w-full sm:w-auto px-4 rounded-lg font-pixel text-xs bg-[#A6F0CC] active:bg-[#7DE4B4] text-[#12261D] border-2 border-[#252136] sm:ml-auto touch-manipulation cursor-pointer"
                 >
                   <span>SHOWCASE &amp; SELL</span>
                 </button>

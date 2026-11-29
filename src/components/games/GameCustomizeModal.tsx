@@ -318,11 +318,13 @@ export const GameCustomizeModal: React.FC<GameCustomizeModalProps> = ({
           const W = 280;
           const H = 148;
           const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          if (canvas.width !== W * dpr || canvas.height !== H * dpr) {
-            canvas.width = W * dpr;
-            canvas.height = H * dpr;
+          const targetW = Math.round(W * dpr);
+          const targetH = Math.round(H * dpr);
+          if (canvas.width !== targetW || canvas.height !== targetH) {
+            canvas.width = targetW;
+            canvas.height = targetH;
           }
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.setTransform(targetW / W, 0, 0, targetH / H, 0, 0);
 
           const cfg = draftRef.current;
           const pal = getThemePalette(cfg.theme);
@@ -651,11 +653,11 @@ export const GameCustomizeModal: React.FC<GameCustomizeModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="customize-modal-title"
-      className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-5 bg-[#13111C]/78 backdrop-blur-sm"
+      className="fixed inset-0 z-[60] flex items-center justify-center p-2 sm:p-5 bg-[#13111C]/78 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
-        className="pixel-card rounded-2xl bg-[#FDFBF7] dark:bg-[#1D192B] w-full max-w-2xl max-h-[90vh] overflow-y-auto flex flex-col"
+        className="pixel-card rounded-2xl bg-[#FDFBF7] dark:bg-[#1D192B] w-full max-w-2xl max-h-[94dvh] overflow-y-auto overscroll-contain flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Bar */}
@@ -673,18 +675,18 @@ export const GameCustomizeModal: React.FC<GameCustomizeModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Back to game"
-            className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-[#FFFFFF] dark:bg-[#241E38] text-[#1D1B2A] dark:text-[#F4F1FA] pixel-btn shrink-0 cursor-pointer"
+            className="inline-flex items-center justify-center w-10 h-10 rounded-lg bg-[#FFFFFF] dark:bg-[#241E38] text-[#1D1B2A] dark:text-[#F4F1FA] pixel-btn shrink-0 cursor-pointer touch-manipulation"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Live Preview + Category Tabs */}
-        <div className="p-4 sm:p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row items-center gap-4 p-3.5 rounded-xl bg-[#F7F3FF] dark:bg-[#151221] border-2 border-[#252136] dark:border-[#C4B5FD]/40">
+        <div className="p-3.5 sm:p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row items-center gap-4 p-3 sm:p-3.5 rounded-xl bg-[#F7F3FF] dark:bg-[#151221] border-2 border-[#252136] dark:border-[#C4B5FD]/40">
             <canvas
               ref={previewCanvasRef}
-              className="w-[280px] h-[148px] rounded-lg border-2 border-[#252136] shrink-0 block"
+              className="w-full max-w-[280px] aspect-[280/148] rounded-lg border-2 border-[#252136] shrink-0 block"
             />
             <div className="space-y-1.5 text-center sm:text-left">
               <span className="inline-flex items-center gap-1 font-pixel text-[10px] px-2 py-0.5 rounded bg-[#FFE885] text-[#1D1B2A] border border-[#252136]">
@@ -701,7 +703,7 @@ export const GameCustomizeModal: React.FC<GameCustomizeModalProps> = ({
           </div>
 
           {/* Category Tabs */}
-          <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-[#EFE7FF] dark:bg-[#151221] border-2 border-[#252136]/40">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 rounded-xl bg-[#EFE7FF] dark:bg-[#151221] border-2 border-[#252136]/40">
             {[
               { id: 'look' as const, label: 'LOOK & SKIN', Icon: Palette },
               { id: 'effects' as const, label: 'TRAILS & FX', Icon: Sparkles },
@@ -715,7 +717,7 @@ export const GameCustomizeModal: React.FC<GameCustomizeModalProps> = ({
                   setTab(id);
                   playRetroTone(muted, 520, 0.05, 'triangle');
                 }}
-                className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg font-pixel text-[9px] sm:text-[10px] cursor-pointer transition-colors ${
+                className={`flex items-center justify-center gap-1.5 min-h-[38px] py-2 px-2 rounded-lg font-pixel text-[9px] sm:text-[10px] cursor-pointer touch-manipulation transition-colors ${
                   tab === id
                     ? 'bg-[#FFE885] text-[#1D1B2A] border-2 border-[#252136]'
                     : 'text-[#4A445E] dark:text-[#C9C3DC] hover:text-[#1D1B2A] dark:hover:text-white border-2 border-transparent'
@@ -992,7 +994,7 @@ export const GameCustomizeModal: React.FC<GameCustomizeModalProps> = ({
                   value={draft.settings.volume}
                   aria-label="Sound volume"
                   onChange={(e) => updateSetting('volume', Number(e.target.value))}
-                  className="w-40 accent-[#6D3FD8] cursor-pointer"
+                  className="w-full sm:w-40 h-7 touch-none accent-[#6D3FD8] cursor-pointer"
                 />
               </div>
 
@@ -1084,28 +1086,28 @@ export const GameCustomizeModal: React.FC<GameCustomizeModalProps> = ({
         </div>
 
         {/* Action Footer */}
-        <div className="px-4 sm:px-5 py-3.5 bg-[#F7F3FF] dark:bg-[#151221] border-t-2 border-[#252136]/20 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="px-3.5 sm:px-5 py-3 bg-[#F7F3FF] dark:bg-[#151221] border-t-2 border-[#252136]/20 flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
             onClick={handleReset}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl text-[11px] font-pixel bg-[#FFFFFF] dark:bg-[#241E38] text-[#1D1B2A] dark:text-[#F4F1FA] pixel-btn cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3 py-2 rounded-xl text-[10px] sm:text-[11px] font-pixel bg-[#FFFFFF] dark:bg-[#241E38] text-[#1D1B2A] dark:text-[#F4F1FA] pixel-btn touch-manipulation cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             <span>RESET TO DEFAULT</span>
           </button>
 
-          <div className="flex items-center gap-2 ml-auto">
+          <div className="flex flex-wrap items-center gap-2 ml-auto">
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[40px] px-4 py-2 rounded-xl text-[11px] font-pixel bg-[#EFE7FF] text-[#1D1B2A] pixel-btn cursor-pointer"
+              className="min-h-[42px] px-3.5 py-2 rounded-xl text-[10px] sm:text-[11px] font-pixel bg-[#EFE7FF] text-[#1D1B2A] pixel-btn touch-manipulation cursor-pointer"
             >
               BACK TO GAME
             </button>
             <button
               type="button"
               onClick={handleApply}
-              className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl text-[11px] font-pixel bg-[#A6F0CC] hover:bg-[#8CE8BC] text-[#12261D] pixel-btn cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3.5 py-2 rounded-xl text-[10px] sm:text-[11px] font-pixel bg-[#A6F0CC] hover:bg-[#8CE8BC] text-[#12261D] pixel-btn touch-manipulation cursor-pointer"
             >
               <Check className="w-3.5 h-3.5" />
               <span>APPLY CHANGES</span>
