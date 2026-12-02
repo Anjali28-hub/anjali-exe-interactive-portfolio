@@ -195,7 +195,7 @@ export const projectsData: ProjectLevel[] = [
       'Zero-clutter toolbar designed for rapid creative flow',
     ],
     liveUrl: 'https://example.com/creative-playground',
-    repoUrl: 'https://github.com',
+    repoUrl: 'https://github.com/Anjali28-hub',
   },
   {
     id: 'pixel-perfect-dreams',
@@ -217,7 +217,7 @@ export const projectsData: ProjectLevel[] = [
       'Responsive touch-friendly cassette track switcher',
     ],
     liveUrl: 'https://example.com/pixel-perfect-dreams',
-    repoUrl: 'https://github.com',
+    repoUrl: 'https://github.com/Anjali28-hub',
   },
   {
     id: 'mission-big-ideas',
@@ -239,7 +239,7 @@ export const projectsData: ProjectLevel[] = [
       'High-contrast editorial typography paired with playful spot illustrations',
     ],
     liveUrl: 'https://example.com/mission-big-ideas',
-    repoUrl: 'https://github.com',
+    repoUrl: 'https://github.com/Anjali28-hub',
   },
   {
     id: 'bonus-round',
@@ -261,7 +261,7 @@ export const projectsData: ProjectLevel[] = [
       'Full reduced-motion accessibility support across every animation',
     ],
     liveUrl: 'https://example.com/bonus-round',
-    repoUrl: 'https://github.com',
+    repoUrl: 'https://github.com/Anjali28-hub',
   },
 ];
 
@@ -374,15 +374,15 @@ export const contactData = {
     {
       id: 'github',
       label: 'GitHub',
-      handle: '@anjali-creates',
-      url: 'https://github.com',
+      handle: '@Anjali28-hub',
+      url: 'https://github.com/Anjali28-hub',
       tone: 'lavender' as PastelTone,
     },
     {
       id: 'linkedin',
       label: 'LinkedIn',
-      handle: 'in/anjali-design',
-      url: 'https://linkedin.com',
+      handle: 'in/anjali-mishra-9a4217404',
+      url: 'https://www.linkedin.com/in/anjali-mishra-9a4217404',
       tone: 'blue' as PastelTone,
     },
   ] satisfies SocialLink[],
